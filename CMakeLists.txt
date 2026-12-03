@@ -67,11 +67,18 @@ llvm_map_components_to_libnames(TETHER_LLVM_LIBS
 # ---------------------------------------------------------------------------
 add_library(tether_lib STATIC
     hot/lexer/lexer.cpp
+    hot/lexer/interner.cpp
     hot/parser/parser.cpp
+    hot/parser/parser_decls.cpp
+    hot/parser/parser_expr.cpp
     cold/core/diag.cpp
     cold/sema/typecheck.cpp
+    cold/sema/typecheck_types.cpp
+    cold/sema/typecheck_expr.cpp
     cold/sema/borrow.cpp
     cold/ir/tir_build.cpp
+    cold/ir/tir_build_expr.cpp
+    cold/ir/tir_build_control.cpp
     cold/codegen/llvm_emit.cpp
     cold/driver/driver.cpp)
 
@@ -99,23 +106,33 @@ target_compile_options(cep_lint PRIVATE -fno-rtti)
 # ---------------------------------------------------------------------------
 enable_testing()
 
-add_executable(tether_unit_tests
-    tests/unit/core/source_test.cpp
-    tests/unit/core/arena_test.cpp
-    tests/unit/core/diag_test.cpp
-    tests/unit/lexer/lexer_test.cpp
-    tests/unit/parser/parser_test.cpp
-    tests/unit/sema/typecheck_test.cpp
-    tests/unit/sema/borrow_test.cpp
-    tests/unit/ir/tir_test.cpp
-    tests/unit/codegen/codegen_test.cpp)
-target_link_libraries(tether_unit_tests PRIVATE tether_lib ${TETHER_LLVM_LIBS})
+# Each test file is a standalone program with its own case table and main.
+# Assertions are the test evidence contract (CEP&CC Law 3): they must not compile out.
+foreach(UNIT_TEST IN ITEMS
+        tests/unit/core/source_test.cpp
+        tests/unit/core/arena_test.cpp
+        tests/unit/core/diag_test.cpp
+        tests/unit/lexer/lexer_test.cpp
+        tests/unit/parser/parser_test.cpp
+        tests/unit/sema/typecheck_test.cpp
+        tests/unit/sema/borrow_test.cpp
+        tests/unit/ir/tir_test.cpp
+        tests/unit/codegen/codegen_test.cpp)
+    get_filename_component(test_name "${UNIT_TEST}" NAME_WE)
+    add_executable(unit_${test_name} "${UNIT_TEST}")
+    target_compile_options(unit_${test_name} PRIVATE -UNDEBUG)
+    target_link_libraries(unit_${test_name} PRIVATE tether_lib)
+    add_test(NAME unit/${test_name} COMMAND unit_${test_name})
+endforeach()
+
+set_target_properties(unit_codegen_test PROPERTIES LINK_LIBRARIES "tether_lib;${TETHER_LLVM_LIBS}")
+set_target_properties(unit_tir_test PROPERTIES LINK_LIBRARIES "tether_lib;${TETHER_LLVM_LIBS}")
 
 add_executable(tether_conformance_tests
     tests/conformance/conformance_main.cpp)
-target_link_libraries(tether_unit_tests PRIVATE tether_lib)
+target_compile_options(tether_conformance_tests PRIVATE -UNDEBUG)
+target_link_libraries(tether_conformance_tests PRIVATE tether_lib)
 
-add_test(NAME unit COMMAND tether_unit_tests)
 add_test(NAME conformance COMMAND tether_conformance_tests)
 
 # ---------------------------------------------------------------------------

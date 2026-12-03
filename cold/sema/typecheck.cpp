@@ -8,6 +8,8 @@
 // CEP:COST: O(AST nodes) per pass; canonical-type dedup is O(n) per new type bounded by the instantiation budget; vectors bounded by module size.
 // CEP:EVIDENCE: unit tests tests/unit/sema/typecheck_test.cpp; conformance tests SYN-001 through SYN-003.
 
+// CEP:NOTE: the public checker contract anchors the model types used by the split units.
+#include "tether/sema/typecheck.hpp"
 #include "tether/sema/typecheck_internal.hpp"
 
 #include "tether/core/limits.hpp"
@@ -16,6 +18,7 @@
 #include <vector>
 
 namespace tether::sema {
+
 namespace {
 
 constexpr std::uint32_t kLifetimeMaskBits = 6U;
@@ -431,7 +434,7 @@ auto check_generic_param(TypeCheckState& state, const ast::GenericParam& param) 
 // CEP:ASSUMES: lifetime ids occupy the six reserved slots kLifetimeA through kLifetimeF.
 // CEP:COST: O(generic parameters).
 // CEP:EVIDENCE: lifetime tests.
-auto collect_lifetime_mask(const ast::GenericParam** generics, std::uint32_t generic_count) noexcept -> std::uint32_t {
+[[maybe_unused]] auto collect_lifetime_mask(const ast::GenericParam** generics, std::uint32_t generic_count) noexcept -> std::uint32_t {
     std::uint32_t mask = 0U;
     for (std::uint32_t index = 0U; index < generic_count; index += 1U) {
         const ast::GenericParam* param = generics[index];
@@ -1175,6 +1178,64 @@ auto register_module_item(TypeCheckState& state, const ast::Node& item) noexcept
 
 namespace {
 
+// CEP:WHAT: Returns the attribute list owned by a top-level declaration node.
+// CEP:WHY: Declaration walkers share one attribute dispatch instead of per-kind casts at each call site.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns an empty list for non-declaration nodes; the caller checks the node kind first.
+// CEP:ASSUMES: node is a valid declaration or module item allocated by the parser.
+// CEP:COST: one switch; no allocation.
+// CEP:EVIDENCE: exercised by every declaration walk in the unit suite.
+auto attributes_of(const ast::Node* item) noexcept -> const ast::AttributeList& {
+    static const ast::AttributeList empty{};
+    if (item == nullptr) {
+        return empty;
+    }
+    switch (item->kind) {
+    case ast::NodeKind::function_decl: {
+        const auto* fn = static_cast<const ast::FnDecl*>(item);
+        return fn->attributes;
+    }
+    case ast::NodeKind::struct_decl: {
+        const auto* st = static_cast<const ast::StructDecl*>(item);
+        return st->attributes;
+    }
+    case ast::NodeKind::enum_decl: {
+        const auto* en = static_cast<const ast::EnumDecl*>(item);
+        return en->attributes;
+    }
+    case ast::NodeKind::union_decl: {
+        const auto* un = static_cast<const ast::UnionDecl*>(item);
+        return un->attributes;
+    }
+    case ast::NodeKind::trait_decl: {
+        const auto* tr = static_cast<const ast::TraitDecl*>(item);
+        return tr->attributes;
+    }
+    case ast::NodeKind::impl_decl: {
+        const auto* im = static_cast<const ast::ImplDecl*>(item);
+        return im->attributes;
+    }
+    case ast::NodeKind::type_alias: {
+        const auto* ty = static_cast<const ast::TypeAliasDecl*>(item);
+        return ty->attributes;
+    }
+    case ast::NodeKind::mod_decl: {
+        const auto* md = static_cast<const ast::ModDecl*>(item);
+        return md->attributes;
+    }
+    case ast::NodeKind::use_decl: {
+        const auto* us = static_cast<const ast::UseDecl*>(item);
+        return us->attributes;
+    }
+    case ast::NodeKind::let_stmt: {
+        const auto* va = static_cast<const ast::VarDecl*>(item);
+        return va->attributes;
+    }
+    default:
+        return empty;
+    }
+}
+
 // CEP:WHAT: Scans declaration attributes and rejects the reserved #[path] attribute.
 // CEP:WHY: Arbitrary module paths are prohibited in 0.1 (TTH-013-OQ-003).
 // CEP:STATUS: complete
@@ -1194,7 +1255,6 @@ auto check_attributes(TypeCheckState& state, const ast::AttributeList& attribute
     }
 }
 
-}
 
 // CEP:WHAT: Runs both resolution phases, fills the checked program model, and reports success.
 // CEP:WHY: Phase one registers declarations; phase two checks bodies; the model feeds the borrow checker and TIR builder.
@@ -1245,6 +1305,35 @@ auto run_type_check(TypeCheckState& state, ast::Module& module, CheckedProgram& 
     return state.errors == 0U;
 }
 
+}
+
+// CEP:WHAT: Constructs the checker against the caller-owned arena and diagnostic sink.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the constructor stores pointers only.
+// CEP:ASSUMES: arena and sink outlive the checker instance.
+// CEP:COST: constant.
+// CEP:EVIDENCE: typecheck unit suite.
+TypeChecker::TypeChecker(tether::core::BumpArena& arena, tether::core::DiagSink& sink) noexcept
+    : arena_(&arena), sink_(&sink) {}
+
+// CEP:WHAT: Runs both resolution phases and fills the checked-program model for lowering.
+// CEP:WHY: The driver calls exactly this entry; a nonzero error count blocks borrow analysis and TIR construction.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns false when diagnostics were emitted; no partial model escapes on failure.
+// CEP:ASSUMES: the module was produced by the parser; the arena outlives the returned model.
+// CEP:COST: O(AST nodes).
+// CEP:EVIDENCE: unit tests tests/unit/sema/typecheck_test.cpp.
+auto TypeChecker::check(tether::ast::Module& module) noexcept -> bool {
+    TypeCheckState state{};
+    state.arena = arena_;
+    state.sink = sink_;
+    const bool ok = run_type_check(state, module, model_);
+    errors_ = state.errors;
+    instantiation_count_ = state.instantiations;
+    return ok;
+}
+
+// CEP:ID: SEMA-108
 }
 
 // CEP:ID: SEMA-108

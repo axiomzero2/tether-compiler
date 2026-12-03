@@ -1,0 +1,59 @@
+// CEP:FILE: include/tether/driver/driver.hpp
+// CEP:WHAT: Compiler driver: option parsing, pipeline orchestration, and exit codes.
+// CEP:WHY: The driver chains lexing, parsing, checking, borrow analysis, TIR construction, and LLVM emission with deterministic ordering and explicit failure.
+// CEP:CLASS: CC
+// CEP:STATUS: complete
+// CEP:FAILURE: returns nonzero exit codes on diagnostics or I/O failure; never throws across the pipeline boundary.
+// CEP:ASSUMES: invoked as a command-line process; input files are trusted repository sources or user programs.
+// CEP:COST: pipeline cost is the sum of stage costs; diagnostics are printed once, sorted.
+// CEP:EVIDENCE: integration tests tests/conformance/; golden tests tests/golden/.
+
+#pragma once
+
+#include <expected>
+#include <span>
+#include <string>
+#include <string_view>
+
+#include "tether/codegen/codegen.hpp"
+
+namespace tether::driver {
+
+enum class Stage : std::uint8_t {
+    lex = 0,
+    parse,
+    typecheck,
+    borrowcheck,
+    tir,
+    codegen,
+};
+
+enum class ExitCode : std::uint8_t {
+    success = 0,
+    diagnostics = 1,
+    usage = 2,
+    io_error = 3,
+    capacity = 4,
+    internal = 5,
+};
+
+struct Options {
+    std::string input_path;
+    std::string output_path;
+    EmitMode emit_mode = EmitMode::llvm_ir_text;
+    codegen::OptimizationLevel optimization = codegen::OptimizationLevel::o0;
+    Stage stop_after = Stage::codegen;
+    bool verify_ir = true;
+};
+
+struct Invocation {
+    [[nodiscard]] static auto parse(std::span<const char* const> arguments) noexcept
+        -> std::expected<Options, ExitCode>;
+
+    [[nodiscard]] static auto run(const Options& options) noexcept -> ExitCode;
+    [[nodiscard]] static auto version_banner() noexcept -> std::string_view;
+};
+
+}
+
+// CEP:ID: DRIVER-012

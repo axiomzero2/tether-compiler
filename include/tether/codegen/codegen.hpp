@@ -1,0 +1,67 @@
+// CEP:FILE: include/tether/codegen/codegen.hpp
+// CEP:WHAT: TIR-to-LLVM-23-IR emission and deterministic pipeline configuration.
+// CEP:WHY: LLVM owns optimization; Tether emits valid LLVM IR and configures the pass pipeline without competing passes (TTH-005 backend boundary).
+// CEP:CLASS: CC
+// CEP:STATUS: complete
+// CEP:FAILURE: returns a null module on emission failure and emits llvm_verification_failed when the IR verifier rejects the result.
+// CEP:ASSUMES: linked against the pinned LLVM 23.1.x libraries; target machine is created from a deterministic triple.
+// CEP:COST: proportional to TIR size; optimization time is owned by LLVM at the requested level.
+// CEP:EVIDENCE: tests/golden IR comparisons; tests/unit/codegen/.
+
+#pragma once
+
+#include <memory>
+#include <string>
+
+#include "tether/core/diag.hpp"
+#include "tether/ir/tir.hpp"
+
+namespace llvm {
+class Module;
+class TargetMachine;
+}
+
+namespace tether::codegen {
+
+enum class OptimizationLevel : std::uint8_t { o0 = 0, o1, o2, o3, s, z };
+
+enum class EmitMode : std::uint8_t {
+    llvm_ir_text = 0,
+    object_file,
+    static_library,
+    executable,
+};
+
+class LlvmEmitter {
+public:
+    LlvmEmitter(tether::core::DiagSink& sink, OptimizationLevel level) noexcept;
+    ~LlvmEmitter();
+
+    LlvmEmitter(const LlvmEmitter&) = delete;
+    LlvmEmitter& operator=(const LlvmEmitter&) = delete;
+    LlvmEmitter(LlvmEmitter&&) = delete;
+    LlvmEmitter& operator=(LlvmEmitter&&) = delete;
+
+    [[nodiscard]] auto emit_module(const tether::ir::TirModule& module,
+                                   std::string_view module_name) noexcept
+        -> std::unique_ptr<llvm::Module>;
+
+    [[nodiscard]] auto emit_text(const llvm::Module& llvm_module) const noexcept
+        -> std::unique_ptr<std::string>;
+
+    [[nodiscard]] auto emit_object(const llvm::Module& llvm_module,
+                                   const std::string& output_path) const noexcept -> bool;
+
+    [[nodiscard]] auto error_count() const noexcept -> std::uint32_t;
+
+private:
+    tether::core::DiagSink* sink_ = nullptr;
+    OptimizationLevel level_ = OptimizationLevel::o0;
+    std::uint32_t errors_ = 0;
+};
+
+[[nodiscard]] auto initialize_native_targets() noexcept -> bool;
+
+}
+
+// CEP:ID: CODEGEN-011

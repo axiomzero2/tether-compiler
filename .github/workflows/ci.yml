@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned LLVM 23.1
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm23.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends llvm-23-dev llvm-23 clang-23 ninja-build
+          echo "CMAKE_PREFIX_PATH=/usr/lib/llvm-23" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_PREFIX_PATH=/usr/lib/llvm-23 -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Unit and conformance tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: IR determinism gate
+        run: build/tetherc tests/golden/fixtures/hello.tth --emit=llvm-ir --output=/tmp/a.ll && build/tetherc tests/golden/fixtures/hello.tth --emit=llvm-ir --output=/tmp/b.ll && diff /tmp/a.ll /tmp/b.ll
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        mode: [asan, ubsan]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned LLVM 23.1
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm23.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends llvm-23-dev llvm-23 clang-23 ninja-build
+      - name: Configure and build with ${{ matrix.mode }}
+        run: cmake -B build -G Ninja -DMODE=${{ matrix.mode }} -DCMAKE_PREFIX_PATH=/usr/lib/llvm-23 && cmake --build build
+      - name: Tests under ${{ matrix.mode }}
+        run: ctest --test-dir build --output-on-failure
+
+  cep-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build cep_lint
+        run: cmake -B build-lint -G Ninja && cmake --build build-lint --target cep_lint
+      - name: Self-test gate (50.6 item 3)
+        run: build-lint/cep_lint --self-test
+      - name: Self-lint gate (50.6 item 2)
+        run: build-lint/cep_lint tools/cep_lint/src
+      - name: DOC-SYNC gate (50.6 item 5)
+        run: build-lint/cep_lint --config .cep/cep_lint.json standards.md
+      - name: Repository lint
+        run: build-lint/cep_lint .

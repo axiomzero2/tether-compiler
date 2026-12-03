@@ -1,0 +1,243 @@
+{
+  "standard": {
+    "name": "CEP&CC",
+    "version": "0.4",
+    "doc_path": "standards.md",
+    "chapter": "50"
+  },
+  "fail_on": [0, 1],
+  "exit_codes": {
+    "clean": 0,
+    "findings": 1,
+    "bootstrap": 2,
+    "usage": 3
+  },
+  "bootstrap_prefix": "CEP-LINT-BOOT-",
+  "file_globs": [
+    "include/**/*.hpp",
+    "hot/**/*.cpp",
+    "cold/**/*.cpp",
+    "tests/**/*.cpp",
+    "tools/cep_lint/src/*.cpp",
+    "config/*.hpp",
+    "benches/**/*.cpp"
+  ],
+  "determinism": {
+    "sort_traversal": true,
+    "sort_findings_by": ["file", "line", "rule", "message"],
+    "locale_independent": true
+  },
+  "messages": {
+    "file_header_missing": "first-party file lacks a compliant CEP file header block",
+    "func_block_missing": "nontrivial function lacks a CEP comment block",
+    "status_value_invalid": "CEP:STATUS value is not in the allowed set",
+    "todo_owner_invalid": "anonymous work marker; use CEP:TODO(owner): CEP-<ticket>: text",
+    "stub_decl_unowned": "stub or placeholder status lacks CEP:OWNER and CEP:TICKET",
+    "placeholder_comment": "placeholder marker text in a comment",
+    "placeholder_text": "placeholder marker text in a string literal",
+    "magic_number": "unsanctioned numeric literal outside allowed values and exempt contexts",
+    "macro_prefix": "object-like macro name violates the CEP_ or include-guard pattern",
+    "hot_banned": "banned token in a CEP-0-class file",
+    "stub_body": "empty function body without a declared stub status",
+    "empty_catch": "catch handler with an empty body",
+    "empty_branch": "branch with an empty body",
+    "constant_return": "function body is a single constant return",
+    "naming_type": "type name is not PascalCase without underscores",
+    "naming_func": "function name is not snake_case",
+    "commented_code": "comment line parses as code",
+    "doc_sync": "chapter 50 and the lint configuration disagree",
+    "atomic_file": "file exceeds the line limit for its class or is a junk-drawer name",
+    "doc_id_missing": "function over the statement limit lacks CEP:ID",
+    "doc_file_missing": "registry entry lacks its Markdown file, or a file lacks its registry entry",
+    "doc_tiers_missing": "function documentation lacks the Tier 1 and Tier 2 headings",
+    "doc_inquisition_missing": "function documentation lacks the Silent Failure Checklist",
+    "secret_found": "secret-shaped content in comments or strings",
+    "unsafe_undocumented": "unsafe usage lacks a CEP:UNSAFE field in the enclosing block"
+  },
+  "rules": {
+    "CEP-LINT-FILE-HEADER": {
+      "check": "comment_block_schema",
+      "mode": "file_header",
+      "severity": 1,
+      "max_start_line": 3,
+      "required_fields": ["CEP:FILE", "CEP:WHAT", "CEP:WHY", "CEP:CLASS", "CEP:STATUS", "CEP:FAILURE", "CEP:ASSUMES", "CEP:COST", "CEP:EVIDENCE"],
+      "class_field": "CEP:CLASS",
+      "allowed_classes": ["CEP-0", "CEP-1", "CEP-2", "CC", "FFI", "HPC-0", "HPC-1", "HPC-2", "RCS-0", "RCS-1", "RCS-2"]
+    },
+    "CEP-LINT-FUNC-BLOCK": {
+      "check": "function_policy",
+      "mode": "block",
+      "severity": 1,
+      "required_fields": ["CEP:WHAT", "CEP:WHY", "CEP:STATUS", "CEP:FAILURE", "CEP:ASSUMES", "CEP:COST", "CEP:EVIDENCE"],
+      "min_body_statements": 2,
+      "gap_pattern": "^[^[:alnum:]_]+$",
+      "require_block_for_lambdas": false
+    },
+    "CEP-LINT-STATUS-VALUE": {
+      "check": "comment_block_schema",
+      "mode": "status_value",
+      "severity": 2,
+      "status_field": "CEP:STATUS",
+      "allowed_values": ["complete", "partial", "stub", "placeholder"]
+    },
+    "CEP-LINT-TODO-OWNER": {
+      "check": "comment_regex",
+      "mode": "line",
+      "severity": 1,
+      "pattern": "\\b(TODO|FIXME|XXX|HACK)\\b",
+      "icase": true,
+      "suppression_pattern": "CEP:TODO\\([^)]*\\):\\s*CEP-[A-Za-z0-9-]+:"
+    },
+    "CEP-LINT-STUB-DECL": {
+      "check": "comment_block_schema",
+      "mode": "stub_requirements",
+      "severity": 1,
+      "status_field": "CEP:STATUS",
+      "statuses": ["stub", "partial", "placeholder"],
+      "required_fields": ["CEP:OWNER", "CEP:TICKET"]
+    },
+    "CEP-LINT-PLACEHOLDER-COMMENT": {
+      "check": "comment_regex",
+      "mode": "line",
+      "severity": 1,
+      "pattern": "\\b(not implemented|unimplemented|placeholder|fixme|tbd|wip)\\b",
+      "icase": true,
+      "suppression_pattern": "^\\s*(//|#|\\*)\\s*CEP:"
+    },
+    "CEP-LINT-PLACEHOLDER-TEXT": {
+      "check": "string_literal_regex",
+      "severity": 1,
+      "pattern": "\\b(not implemented|unimplemented|placeholder|fixme|tbd|wip)\\b",
+      "icase": true
+    },
+    "CEP-LINT-MAGIC-NUMBER": {
+      "check": "numeric_literal_policy",
+      "severity": 2,
+      "allowed_values": [0, 1],
+      "exempt_contexts": ["constexpr", "const", "enum", "static_assert", "preprocessor"]
+    },
+    "CEP-LINT-MACRO-PREFIX": {
+      "check": "macro_prefix_policy",
+      "severity": 2,
+      "name_pattern": "^CEP_[A-Z0-9_]+$",
+      "guard_pattern": "^[A-Z][A-Z0-9_]*_(HPP|H|CPP|CPPM)$"
+    },
+    "CEP-LINT-HOT-BANNED": {
+      "check": "banned_token_policy",
+      "severity": 0,
+      "applies_to_classes": ["CEP-0", "HPC-0", "RCS-0"],
+      "class_field": "CEP:CLASS",
+      "tokens": [
+        "new", "delete", "throw", "try", "catch", "dynamic_cast", "typeid",
+        "virtual", "co_await", "co_yield", "co_return",
+        "std::function", "std::any", "std::shared_ptr", "std::weak_ptr",
+        "std::bind", "std::regex", "std::format", "std::print", "std::println",
+        "std::cout", "std::cerr", "std::cin", "std::endl", "std::filesystem",
+        "std::thread", "std::async", "std::mutex", "std::lock_guard",
+        "std::unique_lock", "std::shared_lock", "std::condition_variable",
+        "std::atomic", "std::sort", "std::stable_sort",
+        "fopen", "malloc", "calloc", "realloc", "free",
+        "std::vector", "std::string", "std::list", "std::map", "std::set",
+        "std::unordered_map", "std::unordered_set"
+      ]
+    },
+    "CEP-LINT-STUB-BODY": {
+      "check": "function_policy",
+      "mode": "stub_body",
+      "severity": 1,
+      "suppress_statuses": ["stub", "partial", "placeholder"],
+      "suppress_status_field": "CEP:STATUS"
+    },
+    "CEP-LINT-EMPTY-CATCH": {
+      "check": "flat_code_regex",
+      "severity": 1,
+      "pattern": "catch\\s*\\([^)]*\\)\\s*\\{\\s*\\}"
+    },
+    "CEP-LINT-EMPTY-BRANCH": {
+      "check": "flat_code_regex",
+      "severity": 2,
+      "pattern": "\\b(if|else|for|while|do|switch|try)\\b[^\\{;]*\\{\\s*\\}"
+    },
+    "CEP-LINT-CONSTANT-RETURN": {
+      "check": "function_policy",
+      "mode": "constant_return",
+      "severity": 2,
+      "pattern": "^\\s*return\\s+(true|false|nullptr)\\s*;$"
+    },
+    "CEP-LINT-NAMING-TYPE": {
+      "check": "flat_code_regex",
+      "severity": 2,
+      "pattern": "\\b(struct|class|enum\\s+class|enum\\s+struct|using)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "line_group": 2,
+      "name_pattern": "^[A-Z][A-Za-z0-9]*$"
+    },
+    "CEP-LINT-NAMING-FUNC": {
+      "check": "function_policy",
+      "mode": "naming",
+      "severity": 2,
+      "name_pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "CEP-LINT-COMMENTED-CODE": {
+      "check": "comment_regex",
+      "mode": "line",
+      "severity": 2,
+      "pattern": "^\\s*(//|#|\\*)\\s*(int|void|bool|auto|char|float|double|struct|class|return|if|for|while|#include|#define|#ifdef)\\b.*[;{}]\\s*$",
+      "suppression_pattern": "^\\s*(//|#|\\*)\\s*CEP:"
+    },
+    "CEP-LINT-DOC-SYNC": {
+      "check": "doc_rule_coverage",
+      "severity": 1,
+      "doc_path": "standards.md",
+      "heading_pattern": "^### Rule (CEP-LINT-[A-Z-]+)",
+      "version_pattern": "^Version: \\*\\*([0-9.]+)\\*\\*"
+    },
+    "CEP-LINT-ATOMIC-FILE": {
+      "check": "file_topology_policy",
+      "severity": 1,
+      "line_limits": {
+        "CEP-0": 400, "HPC-0": 400, "RCS-0": 400,
+        "CEP-1": 800, "HPC-1": 800, "RCS-1": 800, "CC": 800, "FFI": 800,
+        "CEP-2": 1200, "HPC-2": 1200, "RCS-2": 1200
+      },
+      "default_limit": 800,
+      "junk_names": ["util", "helper", "misc", "common"]
+    },
+    "CEP-LINT-DOC-ID": {
+      "check": "function_policy",
+      "mode": "id",
+      "severity": 1,
+      "max_id_statements": 10,
+      "id_pattern": "^CEP:ID:\\s*[A-Z][A-Z0-9]*-[a-z0-9-]+$"
+    },
+    "CEP-LINT-DOC-FILE": {
+      "check": "rosetta_policy",
+      "severity": 1,
+      "registry_path": "docs/registry.json",
+      "docs_prefix": "docs/functions"
+    },
+    "CEP-LINT-DOC-TIERS": {
+      "check": "rosetta_policy",
+      "severity": 1
+    },
+    "CEP-LINT-DOC-INQUISITION": {
+      "check": "rosetta_policy",
+      "severity": 1
+    },
+    "CEP-LINT-SECRET-SCAN": {
+      "check": "secret_probe_policy",
+      "severity": 0,
+      "patterns": [
+        "(password|passwd|secret_key|api_key|apikey|aws_secret_access_key)\\s*[:=]\\s*[^\\s'\"]+",
+        "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+        "\\bAKIA[0-9A-Z]{16}\\b"
+      ],
+      "exempt_paths": [],
+      "suppression_pattern": ""
+    },
+    "CEP-LINT-UNSAFE-DOC": {
+      "check": "unsafe_doc_policy",
+      "severity": 1,
+      "exempt_paths": []
+    }
+  }
+}

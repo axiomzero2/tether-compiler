@@ -11911,3 +11911,12711 @@ TTH-007 has a proposed architecture, but four details deserve separate formal tr
 | `TTH-007-OQ-003` | Quantitative resource budgets and bounded-effect analysis            | Real-time and interrupt safety                |
 | `TTH-007-OQ-004` | Exact async effect and cancellation state machine                    | Safe asynchronous kernel execution            |
 
+
+# **TTH-008: Concurrency and Atomic Memory Model**
+
+Proposed specification
+
+Core architecture
+
+TTH-008 defines how Tether programs execute across multiple threads, CPU cores, interrupt contexts, and asynchronous tasks.
+
+This is one of the most consequential specifications in the language. An incorrect concurrency model can make an otherwise memory-safe language unreliable at its foundation. We need precise rules for data races, atomic operations, memory ordering, synchronization, task execution, and memory reclamation.
+
+The central principle:
+
+**Safe Tether code must not permit data races, invalid synchronization, or unsound cross-thread memory access. Concurrency must be explicit, ownership-aware, and formally modelable.**
+
+Tether should not invent a new memory model merely to be different. It should build on established concurrency semantics, while defining stronger static guarantees where practical.
+
+## **1. Design objectives**
+
+TTH-008 has twelve objectives:
+
+1. Define a precise language-level memory model.
+2. Make data-race freedom mandatory in safe code.
+3. Define atomic types and operations with exact ordering semantics.
+4. Support lock-based and lock-free concurrency.
+5. Integrate ownership and permission transfer with synchronization.
+6. Support multicore execution and explicit CPU affinity.
+7. Define interrupt-safe synchronization.
+8. Specify task spawning, joining, cancellation, and migration.
+9. Define safe memory reclamation.
+10. Support formal verification of concurrent algorithms.
+11. Preserve concurrency semantics through LLVM lowering.
+12. Avoid imposing runtime costs on code that does not use concurrency.
+
+The model must support ordinary application code, kernel schedulers, interrupt handlers, device drivers, lock-free queues, memory allocators, and multicore synchronization primitives.
+
+## **2. Concurrency model**
+
+Tether should use a **shared-memory concurrency model with ownership-based safety, atomic synchronization, and explicit execution contexts**.
+
+The language distinguishes:
+
+| Concept                | Meaning                                                           |
+| ---------------------- | ----------------------------------------------------------------- |
+| Thread                 | An independently scheduled execution stream                       |
+| Task                   | A schedulable unit of work                                        |
+| CPU                    | A hardware execution resource                                     |
+| Core                   | A physical or logical processing unit                             |
+| Interrupt handler      | An execution context entered through hardware or runtime delivery |
+| Async task             | A suspended computation resumed by an executor                    |
+| Synchronization object | A resource coordinating access between execution contexts         |
+
+Threads and tasks are not interchangeable.
+
+A task may migrate between threads or CPUs. A thread may execute multiple tasks over time. An interrupt handler may interrupt a thread without being an ordinary task.
+
+The language must model these distinctions instead of pretending every concurrent operation is simply another function call.
+
+### **2.1 Concurrency guarantees**
+
+Tether establishes these mandatory properties for safe code:
+
+- No unsynchronized conflicting non-atomic accesses.
+- No use-after-free caused by concurrent access.
+- No concurrent mutation without appropriate permissions.
+- No access through an invalid or expired borrow.
+- No invalid atomic ordering.
+- No destruction while another execution context retains a valid access permission.
+- No data race introduced by compiler transformations.
+
+These guarantees apply regardless of whether formal verification is enabled.
+
+Formal verification can establish stronger algorithmic properties, but basic data-race freedom is a language guarantee.
+
+## **3. Memory model**
+
+Recommendation: C++20-style ordering concepts, with stronger safe-language restrictions
+
+Tether should define its own language-level memory model, informed by the established C++ memory model and LLVM atomic semantics.
+
+The model must distinguish:
+
+- Program order.
+- Sequenced-before.
+- Synchronizes-with.
+- Happens-before.
+- Modification order.
+- Read-from relationships.
+- Atomic coherence.
+- Dependency and dataflow relationships where relevant.
+
+These concepts describe how memory operations from different execution contexts relate.
+
+### **3.1 Data races**
+
+A data race occurs when two potentially concurrent operations access the same memory location, at least one operation modifies it, and the accesses are not properly synchronized.
+
+In safe Tether:
+
+**A data race is forbidden.**
+
+Ordinary shared mutable memory requires an appropriate synchronization mechanism or exclusive ownership.
+
+For example, this is not permitted:
+
+```
+static mut COUNTER: u64 = 0;
+```
+
+followed by unsynchronized writes from multiple threads.
+
+The compiler must reject the unsafe access pattern unless it is placed behind an appropriate unsafe boundary and the programmer supplies a valid synchronization argument.
+
+An unsafe declaration does not make the race correct. It merely transfers responsibility for the violated safety guarantee.
+
+### **3.2 Happens-before**
+
+Tether should define happens-before as the transitive relationship formed from sequencing and synchronization.
+
+If operation \\(A\\) happens-before operation \\(B\\), the language guarantees the required visibility and ordering relationship between them.
+
+\\[ A \rightarrow\_{\mathrm{hb}} B \\]
+
+The verifier must be able to reason about this relation for synchronization primitives and atomic operations.
+
+### **3.3 Per-location coherence**
+
+For each atomic location, modifications must have a coherent total modification order.
+
+Atomic reads must observe values permitted by that modification order and their synchronization constraints.
+
+The language must not allow an implementation to invent arbitrary values or violate atomic coherence.
+
+### **3.4 Undefined behavior boundary**
+
+A data race in unsafe code may violate the language's concurrency guarantees.
+
+However, Tether should avoid making every concurrency mistake equivalent to unrestricted program-wide undefined behavior.
+
+Where possible, violations should be isolated to the unsafe operation or explicitly invalid execution boundary. The exact behavior must be documented.
+
+Safe code must never rely on racing behavior.
+
+## **4. Atomic types and operations**
+
+Tether should provide explicit atomic types.
+
+The core set:
+
+| Type                           | Purpose                                               |
+| ------------------------------ | ----------------------------------------------------- |
+| `AtomicBool`                   | Atomic Boolean                                        |
+| `AtomicI8` through `AtomicI64` | Atomic signed integers                                |
+| `AtomicU8` through `AtomicU64` | Atomic unsigned integers                              |
+| `AtomicUsize`                  | Atomic machine-sized unsigned integer                 |
+| `AtomicPtr<T>`                 | Atomic pointer operations with provenance constraints |
+| `AtomicFlag`                   | Minimal atomic flag                                   |
+
+Support for 128-bit atomics and wider atomic values depends on the target architecture and must be exposed through target capability information.
+
+Atomic types must not be assumed lock-free merely because they are atomic.
+
+### **4.1 Atomic operations**
+
+The fundamental operations are:
+
+- `load`
+- `store`
+- `swap`
+- `compare_exchange`
+- `compare_exchange_weak`
+- `fetch_add`
+- `fetch_sub`
+- `fetch_and`
+- `fetch_or`
+- `fetch_xor`
+
+Additional operations may be provided for particular atomic types.
+
+All atomic operations require explicit memory ordering.
+
+Illustrative syntax:
+
+```
+let previous: u64 =
+    counter.fetch_add(1, Ordering::Relaxed);
+```
+
+There is no default ordering.
+
+An omitted ordering argument is a compilation error.
+
+### **4.2 Memory-ordering modes**
+
+Tether should support the standard five ordering categories:
+
+| Ordering  | Guarantee                                                          |
+| --------- | ------------------------------------------------------------------ |
+| `Relaxed` | Atomicity and modification-order coherence only                    |
+| `Acquire` | Prevents later relevant operations from moving before the acquire  |
+| `Release` | Prevents earlier relevant operations from moving after the release |
+| `AcqRel`  | Combines acquire and release behavior                              |
+| `SeqCst`  | Adds a single total order over sequentially consistent operations  |
+
+These semantics must be specified precisely in the language specification, not left to intuition.
+
+For a compare-exchange operation, success and failure orderings are separate. Failure ordering cannot be `Release` or `AcqRel`.
+
+### **4.3 Ordering validation**
+
+The compiler must reject invalid ordering combinations.
+
+Examples:
+
+- `Acquire` on a store.
+- `Release` on a load.
+- `AcqRel` on a load or store.
+- A compare-exchange failure ordering stronger than permitted by its success ordering.
+- Unsupported atomic operations for the target.
+
+No implicit strengthening or weakening of user-specified memory ordering is permitted unless the language defines an explicit transformation that preserves observable semantics.
+
+### **4.4 Atomic initialization**
+
+Atomic objects must be initialized before they become visible to other execution contexts.
+
+Publishing an atomic pointer or reference does not automatically initialize the object it points to.
+
+The publication protocol must establish the required ordering and ownership transfer.
+
+### **4.5 Atomic pointers and provenance**
+
+`AtomicPtr<T>` must preserve TTH-005's pointer provenance rules.
+
+An atomic pointer load does not grant ownership of the pointed-to object.
+
+It also does not guarantee that the object remains alive after the load.
+
+Safe dereferencing requires a separate lifetime and reclamation guarantee.
+
+This is essential for lock-free algorithms.
+
+## **5. Ownership and synchronization**
+
+Tether's ownership model should be the primary mechanism for preventing ordinary data races.
+
+Synchronization operations must be able to transfer or temporarily grant permissions.
+
+### **5.1 Exclusive ownership transfer**
+
+A thread may transfer an owned resource to another execution context.
+
+After a successful transfer, the original owner loses the relevant access permission.
+
+Illustrative syntax:
+
+```
+let buffer: Buffer = allocate_buffer()?;
+
+let handle: TaskHandle =
+    spawn(move || {
+        process(buffer);
+    });
+```
+
+The move transfers ownership into the spawned task.
+
+The original scope cannot continue accessing the transferred buffer.
+
+### **5.2 Shared immutable access**
+
+Multiple threads may share immutable references when their lifetimes and underlying permissions permit it.
+
+The compiler must establish that no conflicting mutation can occur while those references remain valid.
+
+### **5.3 Shared mutable access**
+
+Shared mutable access requires explicit synchronization.
+
+Tether should provide synchronized wrappers such as:
+
+- `Mutex<T>`
+- `RwLock<T>`
+- `SpinLock<T>`
+- `Atomic<T>`
+- `OnceCell<T>`
+- `OnceLock<T>`
+
+These are library abstractions with compiler-understood synchronization semantics where necessary.
+
+The compiler must not assume that an arbitrary user-defined lock implementation establishes synchronization merely because it has methods named `lock` and `unlock`.
+
+### **5.4 Lock guards**
+
+Lock acquisition should produce an ownership-bearing guard.
+
+```
+let guard: MutexGuard<'_, State> = state.lock();
+
+guard.update();
+```
+
+The guard owns the right to access the protected state.
+
+When the guard is destroyed, the lock is released according to its defined semantics.
+
+The destructor must be non-suspending and must obey the relevant execution-context restrictions.
+
+### **5.5 Lock ordering**
+
+Tether should support optional lock-order contracts to detect or prove deadlock risks.
+
+For example, a project may declare a global ordering:
+
+\\[ L_1 < L_2 < L_3 \\]
+
+Code acquiring multiple locks must follow that order.
+
+The basic language does not promise deadlock freedom automatically. Formal verification and static analysis can establish stronger guarantees.
+
+## **6. Synchronization primitives**
+
+Tether's standard library should provide the following primitive families.
+
+[Mutexes and Locks in C++. Multithreading offers immense power to… | by Amresh Kumar | Medium](https://images.openai.com/static-rsc-4/1LRd0tKPaQ_csiBIKzn9rY6v_kn8gPXz9xZV7HPIRb0uPQ0Ih3W3mx-R3bh_UeXyC_b9EMFKkCy4IndSVqhC-9jvPUWyXHQDX97-j70jnfHn9OasGfP_n9CYwZ2-GID3wyGayAItfTz-8gFETBuxZJcovasfeTuPAf5x_o8aHew?purpose=inline)
+
+**Mutexes**
+
+Exclusive access to protected state. Support blocking and nonblocking variants.
+
+[Lock-Based Protocol in DBMS | Scaler Topics](https://images.openai.com/static-rsc-4/ODg2KsyLBR_I8ynKlEVG3WD2yFkwF2i4qeltLNXKZfepVccUNlgVUAKZMgRVKvZ9Rj6WrDEAyXUQpRmtUuYk0qtayIQzkQAN000Y3OxaoxeFPIdrlhnh1ABanv3rcqJ8VEK1nF9Ea5GfWvmD6RcWyC_pRbO-JQOk-Jcd9pl5Fv0?purpose=inline)
+
+**Reader-writer locks**
+
+Multiple concurrent readers or one exclusive writer.
+
+[Kernel Locking —Deep Dive into Spinlocks — Part 1 | by Paulo Almeida | Medium](https://images.openai.com/static-rsc-4/RclaF671zWrr5kua4Mj-6IwMNd3sPblEItZWYSr0FsK4CQTT14hLp-IWYcrqWC1ibaEtDjmOZy8shSolG7Dz0Rdli931UWJmuW_6fotjeYo-jknynt8T_Ng3bBRqMXKY5zaw-JDyd-aAMdQKKZygg3RQ_fBnWffuudySCKBqe50?purpose=inline)
+
+**Spinlocks**
+
+Busy-wait synchronization for short critical sections and suitable execution contexts.
+
+[Counting Semaphore](https://images.openai.com/static-rsc-4/68aEh0tKUqqX6rmuBnhtwPwO2Fs4f9tcCvtiW9o0JpA8SEJvtZRW1zG0VQUo0L2pkMnorPr80iwP9MbMYqdke3Z96YP5azpqGze8Y4lMEZQUqaPPmn1Xo_Rzwqjas5fpz_KugzVqgwbwFhidK3vK-OjAIZhAEgtM83JS4DcKl6Q?purpose=inline)
+
+**Semaphores**
+
+Counting-based resource availability and signaling.
+
+[I created a comprehensive resource to master Concurrency Interviews](https://images.openai.com/static-rsc-4/BJGjtwCLKVrNfCqaJstBVvf9UGOhaGhB1VkfF4_-hU3Af-ed89ThweiUxQlnELYFRd3ezicTmnRT3j9whJFcvsA0kKzZnxQknop7mGYyXfxz2SWm6X4Ey8tP61u3uS506uio40oU2wCgxuUcgB93cIsZcp1yVcqo8RmHZfTauMk?purpose=inline)
+
+**Barriers**
+
+Coordinate progress across participating execution contexts.
+
+[2015-06 Doug Lea: The Design and Engineering of Concurrency Libraries (91p) - Speaker Deck](https://images.openai.com/static-rsc-4/9MukizaVIdUKwDgD7R-iMQd8TB8IMvFnV3btoR28jYQ_jaacm2_H6lVSX6GuePYZLFfkOZR0tz7oNsx2WMDHw0FFhUVW5V1GRfFn8UmE92kveKzdGfMVu9iiUaIWiDTopyez_Is7NFDxkaz2IaJQZ-ffzgMalojSK4xrZTN8pgA?purpose=inline)
+
+**Lock-free structures**
+
+Queues, stacks, counters, and other nonblocking data structures.
+
+### **6.1 Mutex semantics**
+
+A mutex must establish:
+
+- Exclusive ownership of its protected resource.
+- Release synchronization when unlocking.
+- Acquire synchronization when successfully locking.
+- Defined behavior for recursive acquisition.
+- Defined behavior for destruction while locked.
+- Defined poisoning or failure semantics, if supported.
+
+I recommend that ordinary mutexes be non-recursive by default.
+
+Recursive mutexes should be a separate explicitly named type.
+
+### **6.2 Reader-writer locks**
+
+Reader-writer locks need a documented fairness policy.
+
+Possible policies include:
+
+- Reader preference.
+- Writer preference.
+- FIFO fairness.
+- Unspecified scheduling fairness.
+
+The language should not promise fairness unless the implementation can actually guarantee it.
+
+### **6.3 Spinlocks**
+
+Spinlocks must be restricted by execution context and critical-section requirements.
+
+A spinlock holder must not:
+
+- Block.
+- Suspend.
+- Perform an operation that can yield.
+- Enter a potentially deadlocking lock dependency.
+- Hold the lock across an unbounded operation.
+
+For interrupt safety, the API must distinguish ordinary spinlocks from interrupt-safe variants that mask or otherwise coordinate with local interrupts.
+
+### **6.4 Condition variables and futex-like primitives**
+
+Tether should support condition variables and lower-level wait/wake mechanisms.
+
+A condition-variable wait must atomically release the associated lock and enter the wait protocol, then reacquire the lock before returning.
+
+Spurious wakeups must be permitted unless a primitive explicitly promises otherwise.
+
+The condition itself must always be checked in a loop.
+
+## **7. Task and thread execution**
+
+Tether should distinguish the language-level task model from the operating system's scheduler implementation.
+
+The language provides abstractions for spawning, joining, synchronization, and ownership transfer.
+
+The runtime or operating system determines how tasks map to execution resources.
+
+### **7.1 Task creation**
+
+Task creation must specify:
+
+- Ownership transfer.
+- Callable effect set.
+- Execution-context compatibility.
+- Stack or execution-resource requirements.
+- Cancellation policy.
+- Scheduling policy where relevant.
+
+Task creation may allocate, so its effect must be declared.
+
+### **7.2 Task joining**
+
+Joining a task establishes that its execution has completed before the join operation returns successfully.
+
+The join operation must also define how the task's result and failure state are transferred to the joining context.
+
+### **7.3 Thread affinity**
+
+Tether should support explicit CPU-affinity constraints.
+
+A task may declare that it:
+
+- Can run on any eligible CPU.
+- Must remain on one CPU after starting.
+- Must execute on a specified CPU set.
+- Requires a specific hardware capability.
+
+Affinity is a scheduling constraint, not an ownership permission.
+
+### **7.4 Thread safety traits**
+
+Tether should provide compiler-understood properties analogous to Rust's `Send` and `Sync`.
+
+Proposed names:
+
+- `Send`: a value may be transferred to another execution context.
+- `Sync`: shared references may be used concurrently under the type's guarantees.
+
+These are semantic properties, not merely marker traits.
+
+Unsafe implementations must be permitted only through an explicit unsafe boundary and must be subject to verification where possible.
+
+### **7.5 Cancellation**
+
+Task cancellation must be cooperative unless a specific execution model provides stronger safe cancellation guarantees.
+
+The runtime must not arbitrarily terminate a task while it holds locks, owns resources, or is midway through an invariant-breaking operation.
+
+Cancellation points must respect TTH-006 invariants and TTH-009 destruction semantics.
+
+## **8. Interrupt concurrency**
+
+Interrupt handlers are concurrent execution contexts even when they execute on the same CPU as the interrupted code.
+
+They require dedicated synchronization rules.
+
+### **8.1 Interrupt-safe operations**
+
+Interrupt handlers may use only operations valid in interrupt context.
+
+In particular:
+
+- No blocking locks.
+- No ordinary heap allocation by default.
+- No async suspension.
+- No scheduler yield.
+- No unbounded waiting.
+- No non-reentrant service calls.
+
+### **8.2 Interrupt masking**
+
+Tether should provide explicit interrupt masking primitives.
+
+Masking local interrupts can prevent certain same-CPU reentrancy problems, but it does not synchronize with other CPUs.
+
+The compiler must never treat local interrupt masking as a global memory barrier or global lock.
+
+### **8.3 NMI**
+
+Non-maskable interrupts require an even stricter subset of synchronization operations.
+
+An NMI handler must not acquire a lock that could already be held by the interrupted context.
+
+NMI-safe algorithms must use carefully constrained atomic operations or dedicated per-CPU structures.
+
+### **8.4 Per-CPU state**
+
+Tether should support per-CPU storage as a first-class execution resource.
+
+Access rules must distinguish:
+
+- CPU-local ownership.
+- Migration-disabled access.
+- Interrupt-reentrant access.
+- NMI-reentrant access.
+
+A per-CPU variable is not automatically safe merely because it belongs to one CPU. Interrupt nesting and task migration can still create concurrent or reentrant access.
+
+## **9. Lock-free and wait-free algorithms**
+
+Tether must support lock-free programming without pretending that every atomic algorithm is automatically correct.
+
+The standard library should provide atomic primitives, while the formal verification system handles stronger algorithmic proofs.
+
+### **9.1 Progress guarantees**
+
+Define the following:
+
+| Guarantee        | Meaning                                                               |
+| ---------------- | --------------------------------------------------------------------- |
+| Obstruction-free | An operation completes if it eventually executes without interference |
+| Lock-free        | System-wide progress occurs; some operation completes                 |
+| Wait-free        | Every operation completes in a bounded number of its own steps        |
+| Blocking         | Progress may depend on another execution context releasing a resource |
+
+These are distinct properties.
+
+A function using atomics is not automatically lock-free.
+
+### **9.2 Progress contracts**
+
+Tether should support explicit progress declarations in the future.
+
+Illustrative syntax:
+
+```
+#[progress(lock_free)]
+pub fn enqueue(value: T) {
+    // ...
+}
+```
+
+The verifier must establish the property under the specified scheduler and memory-model assumptions.
+
+A wait-free claim requires a meaningful bound or ranking argument, not simply a loop that appears short.
+
+### **9.3 Compare-and-exchange loops**
+
+CAS loops must use explicit memory ordering.
+
+The compiler must not silently strengthen a weak compare-exchange operation into one with different progress or ordering behavior.
+
+### **9.4 ABA problem**
+
+Atomic pointer algorithms must account for the ABA problem.
+
+Tether should support:
+
+- Tagged pointers.
+- Generation counters.
+- Hazard pointers.
+- Epoch-based reclamation.
+- Read-copy-update-style reclamation.
+
+The exact safety rules for each belong to the memory reclamation model below.
+
+## **10. Memory reclamation**
+
+Memory reclamation is one of the most difficult parts of concurrent systems programming.
+
+Deallocating an object while another CPU may still hold a pointer to it is invalid, even if the pointer was obtained through an atomic load.
+
+Tether must make reclamation protocols explicit.
+
+### **10.1 Reclamation strategies**
+
+The standard library should provide or eventually support:
+
+| Strategy                    | Characteristics                                                 |
+| --------------------------- | --------------------------------------------------------------- |
+| Reference counting          | Simple ownership accounting, possible cycles and contention     |
+| Hazard pointers             | Explicitly publishes protected references                       |
+| Epoch-based reclamation     | Defers reclamation until old readers exit                       |
+| RCU                         | Read-optimized access with deferred reclamation                 |
+| Quiescent-state reclamation | Reclaims after all relevant participants reach quiescent states |
+
+Each strategy needs a formally defined protocol.
+
+### **10.2 Reclamation invariant**
+
+For any object \\(x\\):
+
+\\[ \operatorname{reclaimable}(x) \Rightarrow \operatorname{no\\\_valid\\\_access}(x) \\]
+
+This includes CPU references, active borrows, published hazard pointers, device ownership, and any other supported access mechanism.
+
+### **10.3 Reclamation and destruction**
+
+Object destruction and storage reclamation are separate events.
+
+Destruction ends the object's logical lifetime.
+
+Reclamation releases its storage for reuse.
+
+The language must prevent either operation from occurring while another valid access permission remains.
+
+### **10.4 Reclamation failure**
+
+If a reclamation protocol cannot establish safety, the implementation must defer reclamation rather than reclaim prematurely.
+
+Memory leaks are preferable to use-after-free. This is one of the rare cases where being wasteful is the correct behavior.
+
+## **11. Formal verification of concurrent code**
+
+TTH-006 provides separation logic and rely-guarantee reasoning. TTH-008 defines the concurrency semantics those proofs must use.
+
+The verifier should support:
+
+- Happens-before reasoning.
+- Atomic modification-order reasoning.
+- Acquire/release synchronization.
+- Linearizability.
+- Invariant preservation.
+- Ownership transfer.
+- Lock-order analysis.
+- Deadlock and progress proofs.
+- Memory reclamation proofs.
+
+### **11.1 Linearizability**
+
+A concurrent operation is linearizable if it appears to take effect at one instant between invocation and completion, consistent with the sequential specification.
+
+This is a useful correctness criterion for:
+
+- Concurrent queues.
+- Concurrent stacks.
+- Atomic maps.
+- Synchronization primitives.
+- Memory allocators.
+
+### **11.2 Model checking**
+
+Tether should support bounded concurrency model checking as a verification technique.
+
+The model checker explores possible interleavings and checks whether specified invariants can be violated.
+
+It must clearly distinguish:
+
+- Exhaustive exploration within a finite bound.
+- Partial exploration.
+- Symbolic proofs over unbounded executions.
+
+A bounded model-checking success must never be labeled an unbounded correctness proof.
+
+### **11.3 Adversarial scheduling**
+
+Concurrency tests must include:
+
+- Preemption at every permitted scheduling boundary.
+- Interrupt arrival at every permitted interrupt point.
+- Concurrent atomic modification.
+- Task cancellation.
+- CPU migration.
+- Memory reclamation races.
+- Repeated initialization and destruction.
+- Weak-memory execution scenarios.
+
+## **12. CPU and architecture integration**
+
+Tether must define portable concurrency semantics independently of any particular CPU architecture.
+
+The backend maps those semantics to the target architecture.
+
+Architectures may have different memory-ordering behavior.
+
+For example, x86-64 generally provides stronger ordering than ARM64 in several respects, but Tether must not rely on that accidentally.
+
+The compiler must emit whatever instructions and barriers are necessary to preserve the language-level memory model.
+
+### **12.1 Atomic capabilities**
+
+The target description must expose:
+
+- Supported atomic widths.
+- Lock-free atomic widths.
+- Required alignment.
+- Atomic operation support.
+- Native compare-exchange support.
+- Relevant cache-coherence assumptions.
+- Architecture-specific barrier requirements.
+
+### **12.2 Lock-free guarantees**
+
+Tether should distinguish:
+
+- Atomicity guaranteed by the language.
+- Lock-free implementation guaranteed by the target.
+- Wait-free algorithmic behavior proven by the program.
+
+These are three different guarantees.
+
+An atomic operation may use a hidden runtime lock on a target lacking native support. If the caller requires lock-free behavior, that target must be rejected or an explicitly permitted alternative selected.
+
+### **12.3 LLVM lowering**
+
+Tether lowers atomic operations into LLVM atomic instructions and synchronization primitives.
+
+LLVM performs optimization and machine-code generation.
+
+Tether must validate that its memory-model semantics are correctly represented by the LLVM IR semantics of the pinned LLVM release.
+
+It must not assume LLVM's memory model is identical to Tether's merely because both expose acquire and release orderings.
+
+## **13. Memory ordering and weak-memory semantics**
+
+Tether must define its concurrency semantics independently of the hardware's native memory model.
+
+A program must behave according to Tether's abstract memory model, whether compiled for x86-64, ARM64, RISC-V, or another supported architecture.
+
+The compiler is responsible for inserting the necessary instructions and barriers.
+
+### **13.1 Ordering relationships**
+
+The following relationships form the foundation:
+
+| Relationship        | Meaning                                                                          |
+| ------------------- | -------------------------------------------------------------------------------- |
+| Sequenced-before    | One operation precedes another in the same execution thread                      |
+| Synchronizes-with   | A synchronization operation establishes communication between execution contexts |
+| Happens-before      | Transitive ordering derived from sequencing and synchronization                  |
+| Modification order  | Total modification order for an individual atomic object                         |
+| Read-from           | Identifies the modification observed by an atomic read                           |
+| Dependency ordering | Ordering arising from defined dependency relationships, where supported          |
+
+Tether should not initially expose a separate `Consume` memory ordering. Its semantics have historically been difficult to implement consistently, and acquire ordering is a more practical default for dependency-based synchronization.
+
+### **13.2 Release-acquire synchronization**
+
+Consider a producer publishing initialized data:
+
+```
+struct Message {
+    value: u64,
+}
+
+static MESSAGE: AtomicPtr<Message>;
+static READY: AtomicBool;
+
+pub fn publish(message: Owned<Message>) {
+    let pointer: *mut Message = message.into_raw();
+
+    MESSAGE.store(pointer, Ordering::Relaxed);
+    READY.store(true, Ordering::Release);
+}
+
+pub fn receive() -> Option<MessageRef> {
+    if READY.load(Ordering::Acquire) {
+        let pointer: *mut Message = MESSAGE.load(Ordering::Relaxed);
+        return Some(unsafe { MessageRef::from_published(pointer) });
+    }
+
+    return None;
+}
+```
+
+This is an illustrative ordering example, not a complete safe ownership-transfer implementation. The pointer's lifetime, ownership transfer, and reclamation protocol still need to be established.
+
+The release operation publishes preceding operations to an acquire operation that reads from the release or an appropriate release sequence.
+
+The key property is:
+
+\\[ W\_{\mathrm{data}} \rightarrow\_{\mathrm{sb}} W\_{\mathrm{release}} \rightarrow\_{\mathrm{sw}} R\_{\mathrm{acquire}} \rightarrow\_{\mathrm{sb}} R\_{\mathrm{data}} \\]
+
+Therefore, the consumer can observe the initialization that was published through the synchronization relationship.
+
+An atomic flag alone does not establish safe pointer lifetime.
+
+### **13.3 Sequential consistency**
+
+Sequentially consistent operations participate in one total order consistent with their required program-order relationships.
+
+Tether must define exactly which atomic operations participate in this order.
+
+`SeqCst` must not be treated as a universal hardware barrier for unrelated device operations. MMIO ordering and device synchronization remain separate concerns.
+
+### **13.4 Fences**
+
+Tether should provide explicit atomic fences:
+
+```
+atomic_fence(Ordering::Acquire);
+atomic_fence(Ordering::Release);
+atomic_fence(Ordering::SeqCst);
+```
+
+A fence does not independently make an ordinary data race safe.
+
+Its effect depends on the surrounding atomic operations and the formal synchronization rules.
+
+The compiler must reject fence usage that is invalid under the specified memory model.
+
+### **13.5 Weak-memory execution**
+
+The memory model must permit hardware behaviors that are valid under the selected ordering, even when those behaviors would be impossible under a stronger architecture.
+
+For example, two threads performing relaxed atomic operations must not assume a globally consistent observation order across unrelated atomic variables.
+
+The formal model must account for allowed read-from and modification-order relationships rather than assuming sequential execution across all CPUs.
+
+## **14. Interrupts, devices, and memory ordering**
+
+CPU-to-CPU synchronization is not identical to CPU-to-device synchronization.
+
+Tether must distinguish ordinary atomic ordering from device-visible ordering.
+
+### **14.1 Volatile operations**
+
+Volatile accesses are intended to represent externally observable memory operations, particularly MMIO.
+
+They must not be treated as ordinary atomic operations.
+
+A volatile read or write:
+
+- Must perform the required observable access.
+- Must not be silently removed as an unused ordinary load or store.
+- Must not be duplicated or merged in ways that violate its semantics.
+- Does not establish inter-thread synchronization.
+- Does not provide atomicity.
+- Does not guarantee ordering of unrelated memory operations.
+
+The `volatile` concept belongs to TTH-005's MMIO model. TTH-008 defines how it interacts with concurrency.
+
+### **14.2 Device memory barriers**
+
+Device operations may require architecture-specific barriers.
+
+For example, publishing a DMA descriptor may require:
+
+1. Writing descriptor contents.
+2. Performing the appropriate cache maintenance.
+3. Issuing the required device-visible ordering operation.
+4. Updating a device doorbell register.
+
+The compiler must preserve this sequence according to the device and architecture contract.
+
+An ordinary release store is not automatically a substitute for every device barrier.
+
+### **14.3 Interrupt synchronization**
+
+Interrupt masking is a local execution-control mechanism.
+
+It may prevent a particular interrupt handler from running on the current CPU, but it does not prevent another CPU from accessing shared memory.
+
+Therefore:
+
+\\[ \text{Local interrupt masking} \not\Rightarrow \text{Global mutual exclusion} \\]
+
+A synchronization primitive used between a task and an interrupt handler must account for both local reentrancy and cross-CPU concurrency.
+
+### **14.4 DMA synchronization**
+
+DMA ownership transfers must integrate with the memory reclamation and permission models.
+
+While a device owns a DMA buffer:
+
+- CPU writes must be prohibited unless the protocol explicitly permits them.
+- CPU reads must obey the DMA coherence protocol.
+- Device completion must be established before ownership is returned.
+- Cancellation must not imply device completion.
+- Reclamation must wait until the device can no longer access the buffer.
+
+This is a hardware ownership protocol, not merely an atomic flag.
+
+## **15. Task scheduling and execution semantics**
+
+Tether defines the safety and observable semantics of concurrent tasks. It does not dictate one universal scheduler.
+
+The runtime or operating system may implement different scheduling policies.
+
+### **15.1 Scheduling independence**
+
+A program must not assume a particular scheduling order unless that order is established by explicit synchronization or a declared scheduling guarantee.
+
+For example, spawning two tasks does not imply that the first task executes before the second.
+
+### **15.2 Task lifecycle**
+
+A task follows a defined lifecycle:
+
+**Created**
+
+**Runnable**
+
+**Running**
+
+**Suspended**
+
+**Runnable**
+
+**Completed**
+
+Cancellation and failure are additional transitions with explicitly defined cleanup behavior.
+
+The task state machine must define which transitions are permitted and which resources remain owned during each state.
+
+### **15.3 Migration**
+
+A task may migrate between CPUs only when its execution state and owned resources permit migration.
+
+Migration must not invalidate:
+
+- References.
+- Pinning guarantees.
+- CPU-local pointers.
+- Per-CPU resource access.
+- Architecture-specific execution state.
+- Synchronization ownership.
+
+A task holding a CPU-local resource must either be prevented from migrating or release that resource before migration.
+
+### **15.4 CPU affinity**
+
+Affinity constraints must be enforceable by the scheduler interface.
+
+Tether distinguishes:
+
+- Preferred CPU.
+- Required CPU set.
+- Fixed CPU.
+- Migration prohibition.
+- Required processor features.
+
+A preferred CPU is a scheduling hint, not a correctness guarantee.
+
+A required CPU set is a correctness constraint and must be enforced.
+
+### **15.5 Priority and real-time behavior**
+
+TTH-008 does not establish a universal scheduling policy.
+
+Priority, deadline scheduling, fairness, and real-time guarantees belong to the execution and scheduling model, with their detailed treatment in the relevant concurrency and runtime specifications.
+
+A task's priority must not silently grant additional memory permissions or synchronization authority.
+
+## **16. Per-CPU and cache-coherence model**
+
+Operating systems frequently maintain data local to individual CPUs.
+
+Tether should provide a per-CPU storage abstraction with explicit access restrictions.
+
+Illustrative syntax:
+
+```
+#[per_cpu]
+static mut CPU_LOCAL_COUNTER: u64 = 0;
+```
+
+This is illustrative. Safe access must occur through a compiler-recognized per-CPU API or capability.
+
+### **16.1 Per-CPU access**
+
+A per-CPU value may be accessed safely when the compiler can establish:
+
+- The current CPU identity is stable during the access.
+- Migration cannot invalidate the reference.
+- Interrupt reentrancy is handled.
+- Nested execution contexts cannot conflict.
+- Cross-CPU access uses a separately synchronized mechanism.
+
+A per-CPU declaration does not automatically establish exclusive access.
+
+### **16.2 Cache coherence**
+
+Tether may rely on the target architecture's documented cache-coherence guarantees for ordinary coherent memory.
+
+However, it must not assume that all memory domains are coherent.
+
+The model must distinguish:
+
+- Cache-coherent normal memory.
+- Non-coherent DMA memory.
+- Device memory.
+- Persistent memory.
+- Explicitly uncached mappings.
+
+Cache maintenance is an explicit operation with TTH-007 effects.
+
+### **16.3 False sharing**
+
+False sharing is a performance problem rather than a memory-safety violation.
+
+Tether should provide alignment and layout controls that allow developers to isolate frequently modified state.
+
+For example:
+
+```
+#[repr(align(64))]
+struct PerCpuCounter {
+    value: AtomicU64,
+}
+```
+
+The alignment is an explicit layout request. It does not guarantee that every target has a 64-byte cache line.
+
+The target configuration must expose relevant cache-line information.
+
+### **16.4 Cache-line ownership**
+
+The compiler may expose cache-line alignment and isolation information for optimization and performance diagnostics.
+
+It must not assume that cache-line isolation itself establishes synchronization or data-race freedom.
+
+## **17. Memory reclamation protocols**
+
+Tether needs formal rules for each supported reclamation strategy.
+
+The initial language should support the ownership primitives necessary to implement these algorithms, while providing verified standard-library implementations as they mature.
+
+### **17.1 Reference counting**
+
+Reference counting tracks the number of outstanding strong ownership references.
+
+Reclamation occurs only when the count reaches zero and the protocol guarantees that no new strong reference can be created.
+
+Tether must address:
+
+- Atomic count updates.
+- Overflow.
+- Cyclic references.
+- Weak references.
+- Concurrent destruction.
+- Memory ordering of final release and acquisition.
+
+Reference counting is not automatically safe merely because the counter is atomic.
+
+### **17.2 Hazard pointers**
+
+A hazard pointer publishes that an execution context may access a particular object.
+
+A remover must not reclaim the object until it establishes that no relevant hazard pointer protects it.
+
+The protocol must define publication ordering, scanning, pointer validation, and reclamation.
+
+### **17.3 Epoch-based reclamation**
+
+Epoch-based reclamation defers reclamation until all relevant participants have passed through a safe quiescent state.
+
+Tether must define:
+
+- Participant registration.
+- Epoch advancement.
+- Quiescent-state reporting.
+- Participant exit.
+- Stalled participants.
+- Resource retention bounds.
+
+A stalled participant may delay reclamation indefinitely. That is a progress and resource-consumption concern, not permission to reclaim unsafely.
+
+### **17.4 Read-copy-update**
+
+RCU-style structures permit readers to access published immutable versions while writers publish replacements.
+
+The old version is reclaimed only after all relevant readers have passed through the required quiescent-state boundary.
+
+Tether should support RCU as a library and verification abstraction rather than make it a special primitive of the core language.
+
+### **17.5 Reclamation guarantees**
+
+The compiler must distinguish:
+
+- Memory safety.
+- Reclamation completion.
+- Bounded reclamation latency.
+- Bounded retained memory.
+
+An algorithm can be memory-safe while retaining unreclaimed memory for an unbounded period.
+
+Those properties require separate proofs and resource contracts.
+
+## **18. Formal verification requirements**
+
+TTH-008 must integrate directly with the logic established in TTH-006.
+
+The verifier should reason about concurrent executions using a formal event model.
+
+A concurrent execution can be represented as:
+
+\\[ C=(E,\ \operatorname{po},\ \operatorname{rf},\ \operatorname{mo},\ \operatorname{sw},\ \operatorname{hb}) \\]
+
+Where:
+
+- \\(E\\) is the set of memory and synchronization events.
+- \\(\operatorname{po}\\) is program order.
+- \\(\operatorname{rf}\\) is read-from.
+- \\(\operatorname{mo}\\) is modification order.
+- \\(\operatorname{sw}\\) is synchronizes-with.
+- \\(\operatorname{hb}\\) is happens-before.
+
+The verifier must determine whether an execution is permitted under Tether's memory model.
+
+### **18.1 Required proof properties**
+
+| Property                    | Requirement                                        |
+| --------------------------- | -------------------------------------------------- |
+| Data-race freedom           | Mandatory for safe programs                        |
+| Atomic coherence            | Mandatory                                          |
+| Ownership transfer          | Must be established                                |
+| Synchronization validity    | Must be established                                |
+| Lock invariant preservation | Must be established for verified lock abstractions |
+| Linearizability             | Optional explicit proof obligation                 |
+| Deadlock freedom            | Optional explicit proof obligation                 |
+| Lock-freedom                | Optional explicit proof obligation                 |
+| Wait-freedom                | Optional explicit proof obligation                 |
+| Reclamation safety          | Mandatory for safe reclamation abstractions        |
+| Bounded resource retention  | Optional explicit proof obligation                 |
+| Scheduler fairness          | Requires explicit scheduling assumptions           |
+
+### **18.2 Model checking**
+
+Tether should support bounded model checking of concurrent executions.
+
+The checker should explore permitted interleavings and weak-memory outcomes.
+
+It must report:
+
+- The explored execution bounds.
+- The number of execution states examined.
+- Any fairness assumptions.
+- Any scheduler restrictions.
+- Whether the search was exhaustive within those bounds.
+- Any unresolved state-space regions.
+
+A successful bounded check must not be presented as a proof of correctness for all possible executions.
+
+### **18.3 Solver integration**
+
+The solver stack selected in TTH-006 remains appropriate:
+
+- cvc5 for suitable automatic proof obligations.
+- Z3 as an independent secondary solver.
+- Lean 4 for higher-order and inductive proofs.
+- Independently checked proof certificates.
+
+However, concurrent memory-model reasoning needs dedicated operational semantics and potentially specialized model-checking algorithms. SMT solving alone is not a substitute for exploring concurrent execution behaviors.
+
+### **18.4 Verification assumptions**
+
+Concurrent proofs must explicitly state their environmental assumptions.
+
+Examples include:
+
+- Number of participating CPUs.
+- Maximum number of concurrent tasks.
+- Scheduler fairness assumptions.
+- Interrupt delivery assumptions.
+- Atomic width support.
+- Device completion guarantees.
+- Memory-coherence properties.
+
+A proof that assumes fair scheduling cannot establish progress under an unfair scheduler.
+
+## **19. Required conformance tests**
+
+The test suite must include both language-level compile tests and runtime concurrency stress tests.
+
+| Test group     | Required coverage                         |
+| -------------- | ----------------------------------------- |
+| `TTH-CONC-001` | Safe shared-memory data-race rejection    |
+| `TTH-CONC-002` | Exclusive ownership transfer              |
+| `TTH-CONC-003` | Shared immutable access                   |
+| `TTH-CONC-004` | Atomic initialization and publication     |
+| `TTH-CONC-005` | Atomic load/store ordering validation     |
+| `TTH-CONC-006` | Compare-exchange success/failure ordering |
+| `TTH-CONC-007` | Release-acquire synchronization           |
+| `TTH-CONC-008` | Sequential consistency                    |
+| `TTH-CONC-009` | Atomic modification-order coherence       |
+| `TTH-CONC-010` | Fence semantics                           |
+| `TTH-CONC-011` | Invalid atomic width and alignment        |
+| `TTH-CONC-012` | Atomic pointer provenance                 |
+| `TTH-CONC-013` | Lock guard ownership                      |
+| `TTH-CONC-014` | Mutex exclusion                           |
+| `TTH-CONC-015` | Reader-writer lock behavior               |
+| `TTH-CONC-016` | Spinlock context restrictions             |
+| `TTH-CONC-017` | Condition-variable lost-wakeup resistance |
+| `TTH-CONC-018` | Barrier participation                     |
+| `TTH-CONC-019` | Task ownership transfer                   |
+| `TTH-CONC-020` | Task joining and result visibility        |
+| `TTH-CONC-021` | Task migration restrictions               |
+| `TTH-CONC-022` | Interrupt/task synchronization            |
+| `TTH-CONC-023` | NMI-safe operation restrictions           |
+| `TTH-CONC-024` | Per-CPU reentrancy                        |
+| `TTH-CONC-025` | Hazard-pointer reclamation                |
+| `TTH-CONC-026` | Epoch-based reclamation                   |
+| `TTH-CONC-027` | RCU reader/writer behavior                |
+| `TTH-CONC-028` | Reference-count overflow and destruction  |
+| `TTH-CONC-029` | ABA-resistant algorithm behavior          |
+| `TTH-CONC-030` | Lock-free progress claims                 |
+| `TTH-CONC-031` | Wait-free bound verification              |
+| `TTH-CONC-032` | Linearizability checking                  |
+| `TTH-CONC-033` | Cancellation during synchronization       |
+| `TTH-CONC-034` | DMA ownership and completion              |
+| `TTH-CONC-035` | Device barrier preservation               |
+| `TTH-CONC-036` | LLVM atomic lowering                      |
+| `TTH-CONC-037` | Cross-architecture weak-memory behavior   |
+| `TTH-CONC-038` | Optimization-level semantic preservation  |
+| `TTH-CONC-039` | Concurrent object destruction             |
+| `TTH-CONC-040` | Reclamation under stalled participants    |
+
+Testing must include architectures with meaningfully different memory-ordering behavior. Testing only on x86-64 would leave major parts of the model insufficiently exercised.
+
+## **20. Formal invariants**
+
+**TTH-008-INV-001: Data-Race Freedom**
+
+Safe Tether programs must not perform conflicting unsynchronized non-atomic accesses.
+
+**TTH-008-INV-002: Atomic Coherence**
+
+Atomic operations must obey the defined per-object modification-order and read-from constraints.
+
+**TTH-008-INV-003: Ownership Preservation**
+
+Concurrent access must respect the ownership and permission rules established by TTH-004 and TTH-005.
+
+**TTH-008-INV-004: Synchronization Soundness**
+
+Every synchronization operation must establish only the ordering and visibility guarantees explicitly defined for it.
+
+**TTH-008-INV-005: No Implicit Ordering**
+
+Ordinary operations must not accidentally acquire stronger synchronization semantics than the language specifies.
+
+**TTH-008-INV-006: Reclamation Safety**
+
+Storage must not be reclaimed while any valid CPU, task, interrupt, or device access can remain active.
+
+**TTH-008-INV-007: Context Compatibility**
+
+Synchronization operations must be valid in their execution contexts.
+
+**TTH-008-INV-008: Task Ownership**
+
+Task creation, migration, completion, and cancellation must preserve ownership and lifetime guarantees.
+
+**TTH-008-INV-009: Interrupt Safety**
+
+Interrupt masking must not be treated as global synchronization.
+
+**TTH-008-INV-010: Device Synchronization Separation**
+
+CPU atomic ordering must not be confused with device-memory ordering or DMA ownership transfer.
+
+**TTH-008-INV-011: Progress Claim Accuracy**
+
+Lock-free and wait-free claims must be supported by their respective formal definitions and evidence.
+
+**TTH-008-INV-012: Backend Preservation**
+
+LLVM lowering and optimization must preserve Tether's observable concurrency semantics.
+
+**TTH-008-INV-013: Architecture Independence**
+
+A valid Tether program must retain its defined memory behavior on every supported target architecture.
+
+**TTH-008-INV-014: No Hidden Synchronization**
+
+Compiler-generated synchronization must be explicitly accounted for by the language semantics and effect system.
+
+## **21. Open design questions**
+
+These are the remaining architectural decisions that should be settled before TTH-008 is finalized.
+
+| ID               | Question                                                                                                  | Why it matters                                                |
+| ---------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `TTH-008-OQ-001` | Should the memory model use a C++20-style axiomatic model, a Rust-style model, or a custom formal model?  | Determines the exact rules for weak-memory executions         |
+| `TTH-008-OQ-002` | Should `SeqCst` be the strongest ordering, or should stronger architecture-specific orderings be exposed? | Controls portability and hardware-specific optimization       |
+| `TTH-008-OQ-003` | Which atomic widths must every supported target implement natively?                                       | Determines portability and lock-free guarantees               |
+| `TTH-008-OQ-004` | Should safe code support atomic pointers directly, or only through ownership-aware abstractions?          | Affects lock-free data structures and provenance              |
+| `TTH-008-OQ-005` | What is the exact synchronization contract for mutexes, spinlocks, and reader-writer locks?               | Determines sound ownership transfer                           |
+| `TTH-008-OQ-006` | Which reclamation strategies are part of the initial standard library?                                    | Determines how lock-free structures can be implemented safely |
+| `TTH-008-OQ-007` | What guarantees must task spawning, joining, and cancellation provide?                                    | Defines task lifecycle and resource ownership                 |
+| `TTH-008-OQ-008` | How should CPU affinity and migration restrictions interact with per-CPU resources?                       | Essential for kernel correctness                              |
+| `TTH-008-OQ-009` | Which synchronization operations are legal in interrupt and NMI contexts?                                 | Determines interrupt safety                                   |
+| `TTH-008-OQ-010` | What formal concurrency model checker should Tether use?                                                  | Determines how concurrency properties are validated           |
+| `TTH-008-OQ-011` | Should fairness and progress guarantees be part of the core language or a separate verification profile?  | Prevents misleading liveness claims                           |
+| `TTH-008-OQ-012` | How should atomic operations interact with MMIO, DMA, and non-coherent memory?                            | Prevents CPU/device ordering errors                           |
+
+
+# **TTH-009: Error Handling and Failure Semantics**
+
+
+
+Proposed specification
+
+Language semantics
+
+
+
+**Specification ID:** `TTH-009`\
+**Title:** Error Handling and Failure Semantics\
+**Status:** Proposed\
+**Dependencies:** TTH-001, TTH-003, TTH-004, TTH-005, TTH-006, TTH-007, TTH-008\
+**Primary concern:** Define how Tether represents, propagates, handles, recovers from, and terminates on failure.
+
+## **1. Design objectives**
+
+Tether's error model must provide predictable failure behavior without hiding control flow, resource management, or execution costs.
+
+The language MUST:
+
+1. Make recoverable failure explicit in function signatures.
+2. Distinguish recoverable errors from unrecoverable failures.
+3. Guarantee deterministic cleanup when control flow exits through an error.
+4. Prevent exceptions from silently crossing ABI boundaries.
+5. Preserve ownership and memory safety during failure propagation.
+6. Support allocation-free error handling.
+7. Support bounded and predictable failure handling in interrupt and real-time contexts.
+8. Make panic, abort, and termination semantics explicit.
+9. Integrate failure effects with TTH-007.
+10. Permit formal verification of error paths and recovery guarantees.
+
+The language MUST NOT require exceptions, hidden heap allocation, implicit error conversion, or implicit process termination.
+
+**Core principle:** Failure is an ordinary part of program semantics. It must not be treated as an exceptional situation that bypasses the language's safety model.
+
+## **2. Failure taxonomy**
+
+Tether defines five primary failure categories.
+
+| Category           | Meaning                                                           | Required handling                                                        |
+| ------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Recoverable error  | An operation failed, but execution may continue                   | Explicit propagation or handling                                         |
+| Contract violation | A declared precondition, postcondition, or invariant was violated | Verification failure or runtime contract policy                          |
+| Panic              | Execution reached an invalid or unrecoverable program state       | Explicit panic policy                                                    |
+| Abort              | Immediate termination without ordinary cleanup guarantees         | Explicitly permitted operation                                           |
+| External failure   | Failure originating outside the current program's control         | Converted into an explicit error or handled by a defined platform policy |
+
+These categories MUST NOT be conflated.
+
+For example, an allocation failure is not automatically a panic. It is normally a recoverable error unless the operation is explicitly declared infallible under a verified resource guarantee.
+
+A failed assertion is not automatically a recoverable error. It may indicate a violated invariant and therefore trigger a panic or contract-failure policy.
+
+## **3. Recoverable errors**
+
+### **3.1 Result type**
+
+Tether uses an explicit `Result<T, E>` type.
+
+```
+enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+```
+
+A function that may fail recoverably MUST declare that possibility in its return type.
+
+```
+fn open_file(path: &Path) -> Result<File, FileError>;
+```
+
+A function returning `T` MUST NOT silently produce an `E` through an implicit exception mechanism.
+
+The compiler MUST verify that every `Result` value is either:
+
+- explicitly inspected,
+- explicitly propagated,
+- explicitly transformed,
+- or deliberately discarded through an approved operation.
+
+Ignoring a `Result` MUST produce a compile-time diagnostic. The language may permit an explicit discard operation, but the programmer must acknowledge the decision.
+
+```
+let result = write_file(path, data);
+
+match result {
+    Ok(()) => {},
+    Err(error) => handle_error(error),
+}
+```
+
+### **3.2 Error propagation**
+
+Tether supports explicit propagation through the Rust-style `?` operator.
+
+```
+fn load_config(path: &Path) -> Result<Config, ConfigError> {
+    let file = open_file(path)?;
+    let data = read_file(&file)?;
+    parse_config(&data)
+}
+```
+
+The operator MUST:
+
+1. Evaluate its operand exactly once.
+2. Return the successful value when the operand is `Ok`.
+3. Return the error through the enclosing function when the operand is `Err`.
+4. Perform all required destruction before propagation completes.
+5. Preserve the original error unless an explicit conversion is declared.
+6. Introduce no hidden allocation or other undeclared effects.
+
+The enclosing function's error type MUST accept the propagated error through an explicitly defined conversion.
+
+```
+impl From<FileError> for ConfigError {
+    fn from(error: FileError) -> Self {
+        ConfigError::File(error)
+    }
+}
+```
+
+No arbitrary implicit error conversion is permitted.
+
+### **3.3 Error conversion**
+
+Error conversion MUST be explicit and type-safe.
+
+The language MUST NOT:
+
+- silently discard error information,
+- convert unrelated error types through implicit stringification,
+- allocate a formatted error message without declaring allocation effects,
+- assume that two errors are equivalent because they share a textual description.
+
+Conversions may preserve the original error as a nested value.
+
+```
+enum ConfigError {
+    File(FileError),
+    Parse(ParseError),
+    InvalidConfiguration,
+}
+```
+
+Error conversion is a semantic operation, not merely a formatting operation.
+
+## **4. Error types and representation**
+
+### **4.1 Error types**
+
+Any type may serve as an error type if it satisfies the relevant type and ownership rules.
+
+The standard library SHOULD provide a common error trait or interface:
+
+```
+trait Error {
+    fn kind(&self) -> ErrorKind;
+}
+```
+
+This interface is illustrative. It MUST NOT require dynamic dispatch, heap allocation, or textual formatting.
+
+Error types SHOULD favor compact, structured representations.
+
+```
+enum MemoryError {
+    OutOfMemory,
+    InvalidAlignment,
+    CapacityExceeded,
+    PermissionDenied,
+}
+```
+
+### **4.2 Error payload ownership**
+
+An error may own data.
+
+```
+enum ParseError {
+    InvalidToken {
+        position: usize,
+        token: TokenKind,
+    },
+    UnexpectedEnd {
+        position: usize,
+    },
+}
+```
+
+Error propagation MUST preserve ownership correctly.
+
+The compiler MUST ensure that:
+
+- moved values are not accessed after transfer,
+- borrowed data does not outlive its source,
+- error payloads are destroyed exactly once,
+- error construction does not create invalid aliases,
+- error conversion respects the ownership model.
+
+### **4.3 Error representation guarantees**
+
+The language MUST NOT guarantee that every error type has a stable binary representation.
+
+Stable representation is opt-in through explicit representation attributes.
+
+```
+#[repr(C)]
+enum DriverError {
+    InvalidDevice = 1,
+    Timeout = 2,
+    HardwareFault = 3,
+}
+```
+
+This is important for FFI, kernel interfaces, hardware protocols, and persistent error records.
+
+## **5. Error handling and control flow**
+
+### **5.1 Explicit matching**
+
+The primary mechanism for inspecting recoverable errors is exhaustive pattern matching.
+
+```
+match initialize_device(device) {
+    Ok(handle) => start_device(handle),
+    Err(DeviceError::Unavailable) => disable_device(),
+    Err(DeviceError::Timeout) => retry_initialization(),
+    Err(DeviceError::HardwareFault) => report_hardware_failure(),
+}
+```
+
+The compiler MUST verify exhaustiveness unless the programmer explicitly uses a non-exhaustive matching construct.
+
+A non-exhaustive match MUST have a defined fallback branch.
+
+### **5.2 Early returns**
+
+Early returns are permitted.
+
+```
+fn initialize() -> Result<(), InitError> {
+    let memory = allocate_memory()?;
+
+    if !hardware_available() {
+        return Err(InitError::HardwareUnavailable);
+    }
+
+    configure_memory(memory)?;
+
+    Ok(())
+}
+```
+
+Every early return MUST follow the same destruction and ownership rules as normal function exit.
+
+### **5.3 Error aggregation**
+
+Tether SHOULD support structured aggregation of multiple errors where useful.
+
+Examples include:
+
+- configuration validation,
+- batch operations,
+- independent subsystem initialization,
+- diagnostics collection.
+
+Aggregation MUST be explicit.
+
+The language MUST NOT silently replace the first error with a later error or discard additional failures.
+
+For example:
+
+```
+struct ValidationReport {
+    errors: FixedVec<ValidationError, 32>,
+    truncated: bool,
+}
+```
+
+A fixed-capacity report can provide deterministic memory usage. If capacity is exceeded, the representation must indicate truncation or return an explicit capacity error.
+
+## **6. Destruction and cleanup during failure**
+
+This is one of the most important parts of TTH-009.
+
+Error propagation must not create a second, less safe destruction mechanism.
+
+### **6.1 Deterministic destruction**
+
+When a function exits through recoverable error propagation:
+
+- initialized local values MUST be destroyed,
+- owned resources MUST be released according to their ownership contracts,
+- partially initialized values MUST be cleaned up correctly,
+- borrowed values MUST NOT be destroyed by the borrower,
+- destruction order MUST follow the language's defined rules.
+
+Tether adopts the destruction order established by TTH-007:
+
+| Object category                 | Destruction order            |
+| ------------------------------- | ---------------------------- |
+| Local variables                 | Reverse declaration order    |
+| Struct fields                   | Declaration order            |
+| Array elements                  | Increasing index order       |
+| Partially initialized aggregate | Reverse initialization order |
+
+This order applies regardless of whether the function exits normally or through recoverable error propagation.
+
+### **6.2 Cleanup failure**
+
+A destructor MUST NOT silently replace an error already being propagated.
+
+The default destructor contract remains:
+
+- non-panicking,
+- non-suspending,
+- non-blocking,
+- context-compatible,
+- bounded according to its declared execution constraints.
+
+If cleanup itself can fail, it MUST use an explicit operation separate from ordinary destruction.
+
+For example:
+
+```
+fn close(self) -> Result<(), CloseError>;
+```
+
+The programmer must handle that result.
+
+A destructor that cannot complete cleanup safely must follow its explicitly defined failure policy. It MUST NOT pretend that a resource was successfully released.
+
+### **6.3 Cleanup guarantees**
+
+The language guarantees cleanup only for control-flow paths covered by ordinary language execution.
+
+It does not guarantee ordinary destruction after:
+
+- process termination by the operating system,
+- hardware reset,
+- power loss,
+- CPU failure,
+- explicit abort,
+- certain unrecoverable hardware faults.
+
+This distinction must be visible in the specification and must not be hidden behind claims of universal RAII cleanup.
+
+## **7. Panic semantics**
+
+### **7.1 Definition**
+
+A panic represents an unrecoverable execution condition detected by the language or runtime.
+
+Examples:
+
+- violated internal invariant,
+- invalid indexing where the operation is defined to panic,
+- impossible state transition,
+- explicit panic invocation,
+- failed runtime contract assertion.
+
+Recoverable operational failures SHOULD use `Result`, not panic.
+
+### **7.2 Explicit panic operation**
+
+```
+panic!("unrecoverable invariant violation");
+```
+
+The panic operation has the `panic` effect defined by TTH-007.
+
+A function that may panic MUST declare that effect unless its panic behavior is explicitly covered by an applicable interface or language rule.
+
+### **7.3 Panic policy**
+
+Tether defines three panic policies:
+
+| Policy   | Behavior                                                                          |
+| -------- | --------------------------------------------------------------------------------- |
+| `unwind` | Unwind the current execution stack and run eligible destructors                   |
+| `abort`  | Terminate the current process or execution environment without ordinary unwinding |
+| `halt`   | Stop the current processor or system according to platform policy                 |
+
+The exact meaning of `halt` is target- and privilege-dependent.
+
+These policies MUST be selected explicitly for the relevant compilation unit or execution environment.
+
+For OS and kernel development, `abort` or `halt` will often be preferable to unwinding through critical kernel state.
+
+### **7.4 Unwinding restrictions**
+
+Unwinding MUST NOT cross:
+
+- `extern "C"` boundaries,
+- interrupt handler boundaries,
+- NMI boundaries,
+- hardware exception boundaries,
+- foreign runtime boundaries,
+- ABI boundaries that do not explicitly support unwinding.
+
+The compiler MUST reject a configuration that would permit an unsupported unwind across such a boundary.
+
+### **7.5 Panic during panic handling**
+
+A second panic while handling an existing panic MUST NOT initiate uncontrolled recursive unwinding.
+
+The default policy is immediate abort.
+
+A platform may provide a bounded emergency handler, but it MUST NOT depend on ordinary allocation, blocking synchronization, or potentially panicking operations.
+
+## **8. Abort and termination**
+
+### **8.1 Abort**
+
+Abort terminates execution without guaranteeing normal cleanup.
+
+```
+abort();
+```
+
+Abort is distinct from panic.
+
+It MUST be represented by the `abort` effect.
+
+Abort may be used when continuing execution would be unsafe or when the environment cannot support recovery.
+
+Examples:
+
+- corrupted allocator metadata,
+- unrecoverable kernel invariant failure,
+- corrupted runtime state,
+- security-critical integrity failure.
+
+### **8.2 Termination**
+
+Tether distinguishes several termination scopes:
+
+| Scope               | Meaning                                    |
+| ------------------- | ------------------------------------------ |
+| Task termination    | End one task                               |
+| Thread termination  | End one execution thread                   |
+| Process termination | End the process                            |
+| Kernel panic        | Enter the platform's kernel failure policy |
+| Machine halt        | Stop system execution                      |
+
+These operations are not interchangeable.
+
+A task failure MUST NOT implicitly terminate unrelated tasks unless an explicit supervision or process policy requires it.
+
+### **8.3 Termination effects**
+
+Termination operations MUST declare their effects and execution-context requirements.
+
+A termination operation MUST NOT be disguised as an ordinary function returning successfully.
+
+## **9. Allocation failure**
+
+Allocation failure is a recoverable error by default.
+
+```
+fn allocate(size: usize) -> Result<Buffer, AllocError>;
+```
+
+The allocator MUST define:
+
+- capacity limits,
+- alignment requirements,
+- allocation domain,
+- failure conditions,
+- ownership of successfully allocated storage,
+- behavior on deallocation,
+- whether allocation can block,
+- whether allocation can trigger reclamation or compaction.
+
+The allocation API MUST NOT silently fall back to a different memory domain.
+
+For example, a physical-frame allocation failure MUST NOT silently become a heap allocation.
+
+### **9.1 Infallible allocation**
+
+An infallible allocation API may exist only when its contract is justified.
+
+```
+fn allocate_infallible(size: usize) -> Buffer;
+```
+
+Such an API MUST have a defined failure policy, such as panic or abort, and MUST declare the corresponding effect.
+
+The name `infallible` means that the API does not return an allocation error. It does not imply that physical memory is mathematically unlimited.
+
+### **9.2 Allocation-free failure paths**
+
+The standard library SHOULD provide error-handling primitives that do not allocate.
+
+This includes:
+
+- fixed-size error payloads,
+- static error identifiers,
+- bounded diagnostic buffers,
+- fixed-capacity collections,
+- preallocated panic records,
+- emergency logging interfaces.
+
+An allocation failure MUST NOT require allocating memory to describe the allocation failure.
+
+That would be an impressive way to fail twice.
+
+## **10. Failure behavior in concurrent execution**
+
+TTH-009 must integrate with TTH-008 rather than inventing a separate concurrency failure model.
+
+### **10.1 Task failure**
+
+A task may complete successfully or fail.
+
+```
+enum JoinResult<T, E> {
+    Completed(T),
+    Failed(E),
+    Panicked(PanicInfo),
+    Cancelled,
+}
+```
+
+This is a conceptual result representation. The actual standard-library type may differ.
+
+A task failure MUST be observable by the joining context unless an explicit supervision policy handles it.
+
+### **10.2 Cancellation**
+
+Cancellation is not equivalent to failure.
+
+Tether distinguishes:
+
+- successful completion,
+- recoverable failure,
+- panic,
+- cooperative cancellation,
+- forced termination by the environment.
+
+Cancellation MUST follow the TTH-008 cancellation contract.
+
+In particular:
+
+- cancellation MUST NOT invalidate outstanding borrows,
+- owned resources MUST remain correctly accounted for,
+- destructors MUST execute where the cancellation mechanism guarantees ordinary cleanup,
+- cancellation MUST NOT silently bypass lock or ownership rules.
+
+### **10.3 Failure while holding synchronization primitives**
+
+The behavior of a lock after its owner panics MUST be explicit.
+
+Tether's standard mutex SHOULD support a poisoned state.
+
+A poisoned mutex indicates that the protected invariant may have been left inconsistent.
+
+```
+match mutex.lock() {
+    Ok(guard) => use_state(guard),
+    Err(poisoned) => {
+        let guard = poisoned.into_inner();
+        validate_or_repair(guard)
+    }
+}
+```
+
+Poisoning is a diagnostic and recovery mechanism, not a memory-safety mechanism.
+
+The type system and ownership rules MUST remain valid even if poisoning is disabled.
+
+### **10.4 Failure isolation**
+
+A failure in one task MUST NOT corrupt the memory or ownership state of unrelated tasks.
+
+The runtime MAY implement supervision policies such as:
+
+- restart task,
+- terminate task,
+- propagate failure to parent,
+- transition subsystem into degraded mode,
+- terminate process.
+
+These policies must be explicit.
+
+## **11. Failure behavior in interrupt and real-time contexts**
+
+Failure handling in constrained contexts must not depend on facilities unavailable in those contexts.
+
+### **11.1 Interrupt contexts**
+
+Interrupt handlers MUST NOT rely on:
+
+- unwinding,
+- blocking error reporting,
+- unbounded formatting,
+- heap allocation unless explicitly permitted,
+- blocking locks,
+- task suspension.
+
+Recoverable interrupt errors SHOULD be represented using compact values, preallocated records, or deferred work.
+
+### **11.2 NMI contexts**
+
+NMI failure handling is stricter.
+
+An NMI handler MUST NOT assume that ordinary locks, allocator state, or interrupted subsystem invariants are available.
+
+NMI diagnostics SHOULD use bounded, preallocated storage with explicit concurrency semantics.
+
+### **11.3 Real-time failure handling**
+
+Real-time functions may declare quantitative failure-handling constraints.
+
+For example:
+
+```
+#[effects(memory_write(error_log))]
+#[context(task)]
+#[budget(wcet = 2000, allocation = 0)]
+fn report_sensor_failure(error: SensorError);
+```
+
+The exact budget attribute syntax remains subject to the resource-budget design.
+
+The compiler and verification system SHOULD be able to verify:
+
+- bounded error-path execution,
+- bounded cleanup,
+- no allocation,
+- no blocking,
+- bounded diagnostic output.
+
+A function's error path is part of its worst-case execution time. It cannot be ignored merely because the normal path is faster.
+
+## **12. Foreign-function interface failure semantics**
+
+Tether MUST define explicit failure conversion at ABI boundaries.
+
+### **12.1 C ABI**
+
+Recoverable Tether errors MUST NOT cross a C ABI boundary as hidden language-level exceptions.
+
+A C-compatible interface may use:
+
+- integer error codes,
+- explicit status values,
+- output parameters,
+- tagged C-compatible structures.
+
+Example:
+
+```
+#[repr(C)]
+enum CStatus {
+    Success = 0,
+    InvalidArgument = 1,
+    OutOfMemory = 2,
+}
+
+#[no_mangle]
+pub extern "C" fn initialize_device() -> CStatus {
+    match initialize() {
+        Ok(()) => CStatus::Success,
+        Err(InitError::InvalidArgument) => CStatus::InvalidArgument,
+        Err(InitError::OutOfMemory) => CStatus::OutOfMemory,
+    }
+}
+```
+
+### **12.2 Foreign errors entering Tether**
+
+Foreign return codes MUST be converted into explicit Tether error values.
+
+The conversion MUST define behavior for unknown or undocumented codes.
+
+Unknown values MUST NOT cause undefined behavior merely because the foreign implementation returned an unexpected value.
+
+### **12.3 Panic across FFI**
+
+A Tether panic MUST NOT cross an ABI boundary unless the ABI explicitly supports the exact unwinding mechanism and both sides agree to it.
+
+The default FFI panic policy is abort or a boundary-local failure handler.
+
+## **13. Error diagnostics and observability**
+
+Error representation and error reporting are separate concerns.
+
+A recoverable error MUST be representable without requiring a formatted message.
+
+The standard library SHOULD support:
+
+- stable error codes,
+- structured error categories,
+- optional source locations,
+- optional causal chains,
+- bounded diagnostic records,
+- explicit formatting,
+- platform-specific diagnostic sinks.
+
+### **13.1 Source locations**
+
+The compiler MAY attach source-location metadata to errors.
+
+```
+struct ErrorLocation {
+    file_id: u32,
+    line: u32,
+    column: u32,
+}
+```
+
+Source locations MUST NOT be required for runtime correctness.
+
+### **13.2 Error chains**
+
+Nested errors may preserve causal information.
+
+```
+enum StorageError {
+    Allocation(AllocError),
+    Device(DeviceError),
+    Corruption(CorruptionError),
+}
+```
+
+The chain MUST have bounded behavior where used in constrained contexts.
+
+Recursive or dynamically allocated error chains MUST NOT be assumed allocation-free.
+
+### **13.3 Logging**
+
+Logging an error is itself an effect.
+
+A function returning an error MUST NOT implicitly log it unless logging is part of its declared behavior.
+
+Error reporting may involve:
+
+- external I/O,
+- synchronization,
+- allocation,
+- device access,
+- blocking,
+- formatting.
+
+Those effects must be declared under TTH-007.
+
+## **14. Contract violations and verification failures**
+
+TTH-006 distinguishes proven contracts from runtime-checked contracts.
+
+TTH-009 defines their failure behavior.
+
+### **14.1 Statically proven contracts**
+
+If a contract is statically proven under the declared assumptions, the compiler may eliminate its runtime check.
+
+The proof must remain valid under the language's optimization and lowering rules.
+
+### **14.2 Runtime contracts**
+
+A runtime contract check that fails MUST follow its declared failure policy.
+
+Possible policies:
+
+- return an explicit error,
+- panic,
+- abort,
+- invoke a platform-defined handler.
+
+The policy MUST be explicit.
+
+### **14.3 Contract failure classification**
+
+A failed precondition is not automatically a recoverable error.
+
+For example:
+
+- Invalid user input may be a recoverable error.
+- An internal ownership invariant violation is a panic-level condition.
+- A security invariant violation may require abort or system-level containment.
+
+The contract's semantics determine the classification.
+
+## **15. Standard-library requirements**
+
+The initial standard library SHOULD provide:
+
+| Component                   | Purpose                                     |
+| --------------------------- | ------------------------------------------- |
+| `Result<T, E>`              | Recoverable success/failure                 |
+| `Option<T>`                 | Explicit absence                            |
+| `Error`                     | Structured error interface                  |
+| `ErrorKind`                 | Stable broad error categories               |
+| `PanicInfo`                 | Panic diagnostics                           |
+| `AllocError`                | Allocation failure                          |
+| `JoinError`                 | Task/thread completion failure              |
+| `ControlFlow<B, C>`         | Explicit non-error control-flow termination |
+| Fixed-capacity error buffer | Allocation-free diagnostic storage          |
+| Panic handler interface     | Platform-defined panic policy               |
+| Error conversion traits     | Explicit error transformation               |
+
+`Option<T>` MUST remain distinct from `Result<T, E>`.
+
+Absence is not necessarily an error.
+
+`ControlFlow` MUST remain distinct from both. It represents intentional early control-flow termination, not necessarily failure.
+
+## **16. LLVM lowering requirements**
+
+Tether's error model is implemented in the frontend and lowered into LLVM IR.
+
+LLVM MUST NOT define the language's error semantics.
+
+### **16.1 Result lowering**
+
+`Result<T, E>` may be lowered into:
+
+- tagged aggregates,
+- optimized scalar representations,
+- direct return values,
+- indirect return storage,
+- target-specific ABI-compatible representations.
+
+The representation may vary as long as Tether's observable semantics remain unchanged.
+
+### **16.2 Propagation lowering**
+
+The `?` operator MUST lower into explicit control flow and ownership cleanup.
+
+The compiler MUST ensure that optimization cannot:
+
+- skip required destructors,
+- duplicate destruction,
+- access moved values,
+- change observable error behavior,
+- remove required error checks,
+- introduce hidden allocation.
+
+### **16.3 Panic lowering**
+
+Panic behavior may lower into runtime calls, platform handlers, or target-specific termination sequences.
+
+Unwinding support, where enabled, must be compatible with the selected target ABI and runtime.
+
+### **16.4 Backend boundary**
+
+LLVM optimization MUST preserve all Tether-defined error and cleanup semantics.
+
+Tether remains responsible for verifying the source-level guarantees before lowering.
+
+## **17. Formal semantics**
+
+Let a function execution state be:
+
+\\[ S = (V, O, L, E, C, X) \\]
+
+Where:
+
+- \\(V\\): current values,
+- \\(O\\): ownership state,
+- \\(L\\): active lifetimes,
+- \\(E\\): declared effects,
+- \\(C\\): execution context,
+- \\(X\\): control-flow state.
+
+Define the possible execution outcomes:
+
+\\[ Outcome(T,E) = \begin{cases} Success(T)\\\ RecoverableError(E)\\\ Panic(P)\\\ Abort(A)\\\ Divergence \end{cases} \\]
+
+The execution semantics MUST preserve ownership and lifetime validity across every permitted transition.
+
+### **17.1 Error propagation invariant**
+
+For a recoverable error transition:
+
+\\[ S \xrightarrow{Err(e)} S' \\]
+
+Every initialized owned value whose lifetime ends during propagation MUST be destroyed exactly once, subject to the defined destruction rules.
+
+### **17.2 No hidden error transition**
+
+A function declared to return `T` MUST NOT silently transition into `RecoverableError(E)`.
+
+Panic and abort remain possible only when permitted by the function's declared failure semantics and effects.
+
+### **17.3 Cleanup invariant**
+
+For every ordinary function exit:
+
+\\[ \forall x \in Owned(S),\quad LifetimeEnded(x) \Rightarrow DestroyedExactlyOnce(x) \\]
+
+This invariant does not apply to termination modes that explicitly do not guarantee cleanup, such as abort.
+
+### **17.4 Error preservation**
+
+If an error is propagated without explicit conversion:
+
+\\[ Propagate(e) = e \\]
+
+The error's identity and payload MUST be preserved.
+
+### **17.5 Context compatibility**
+
+A failure-handling operation MUST be legal in the current execution context.
+
+For example, an interrupt handler cannot propagate into an error handler that blocks or suspends.
+
+## **18. Formal invariants**
+
+| ID                | Invariant                       | Requirement                                                                |
+| ----------------- | ------------------------------- | -------------------------------------------------------------------------- |
+| `TTH-ERR-INV-001` | Explicit Recoverable Failure    | Recoverable failure is represented in the type system                      |
+| `TTH-ERR-INV-002` | Error Preservation              | Propagation preserves error information                                    |
+| `TTH-ERR-INV-003` | Ownership Preservation          | Error paths preserve ownership validity                                    |
+| `TTH-ERR-INV-004` | Exactly-Once Destruction        | Values are destroyed exactly once                                          |
+| `TTH-ERR-INV-005` | Cleanup Ordering                | Destruction follows defined ordering                                       |
+| `TTH-ERR-INV-006` | No Hidden Allocation            | Error handling introduces no undeclared allocation                         |
+| `TTH-ERR-INV-007` | Panic Separation                | Panic remains distinct from recoverable failure                            |
+| `TTH-ERR-INV-008` | Abort Semantics                 | Abort does not promise ordinary cleanup                                    |
+| `TTH-ERR-INV-009` | ABI Containment                 | Unsupported unwinding cannot cross ABI boundaries                          |
+| `TTH-ERR-INV-010` | Context Compatibility           | Failure handling respects execution-context restrictions                   |
+| `TTH-ERR-INV-011` | Concurrent Failure Isolation    | One task's failure cannot invalidate unrelated ownership                   |
+| `TTH-ERR-INV-012` | Allocation Failure Safety       | Allocation failure does not require successful allocation to report itself |
+| `TTH-ERR-INV-013` | Contract Failure Classification | Contract violations follow their declared policies                         |
+| `TTH-ERR-INV-014` | Backend Preservation            | LLVM lowering preserves failure semantics                                  |
+| `TTH-ERR-INV-015` | Explicit Termination            | Termination scope and behavior are explicit                                |
+| `TTH-ERR-INV-016` | No Silent Error Discard         | Recoverable errors cannot be silently ignored                              |
+
+## **19. Required testing**
+
+The compiler and standard library MUST include tests covering:
+
+| Test ID       | Test area                                               |
+| ------------- | ------------------------------------------------------- |
+| `TTH-ERR-001` | Basic `Result` construction and matching                |
+| `TTH-ERR-002` | Exhaustive error matching                               |
+| `TTH-ERR-003` | Explicit error propagation                              |
+| `TTH-ERR-004` | Error conversion                                        |
+| `TTH-ERR-005` | Error payload ownership                                 |
+| `TTH-ERR-006` | Error propagation through nested calls                  |
+| `TTH-ERR-007` | Error propagation with borrowed values                  |
+| `TTH-ERR-008` | Error propagation with partially initialized aggregates |
+| `TTH-ERR-009` | Destruction order during propagation                    |
+| `TTH-ERR-010` | Exactly-once destruction                                |
+| `TTH-ERR-011` | Destructor failure policy                               |
+| `TTH-ERR-012` | Explicit error discard                                  |
+| `TTH-ERR-013` | Panic effect enforcement                                |
+| `TTH-ERR-014` | Panic unwinding                                         |
+| `TTH-ERR-015` | Panic during panic handling                             |
+| `TTH-ERR-016` | Abort semantics                                         |
+| `TTH-ERR-017` | Allocation failure                                      |
+| `TTH-ERR-018` | Allocation-free error reporting                         |
+| `TTH-ERR-019` | Error handling under fixed-capacity constraints         |
+| `TTH-ERR-020` | Task failure propagation                                |
+| `TTH-ERR-021` | Task cancellation cleanup                               |
+| `TTH-ERR-022` | Panic while holding a mutex                             |
+| `TTH-ERR-023` | Poisoned mutex recovery                                 |
+| `TTH-ERR-024` | Interrupt-context failure handling                      |
+| `TTH-ERR-025` | NMI failure handling                                    |
+| `TTH-ERR-026` | Real-time error-path budget                             |
+| `TTH-ERR-027` | FFI error conversion                                    |
+| `TTH-ERR-028` | Panic containment at ABI boundaries                     |
+| `TTH-ERR-029` | Runtime contract failure                                |
+| `TTH-ERR-030` | Statically proven contract elimination                  |
+| `TTH-ERR-031` | Error logging effect enforcement                        |
+| `TTH-ERR-032` | LLVM cleanup preservation                               |
+| `TTH-ERR-033` | Optimization-level equivalence                          |
+| `TTH-ERR-034` | Error behavior across architectures                     |
+| `TTH-ERR-035` | Error handling under concurrent destruction             |
+
+Property-based testing SHOULD generate combinations of:
+
+- nested ownership,
+- partial initialization,
+- multiple error propagation points,
+- destructor dependencies,
+- concurrent cancellation,
+- allocation failures,
+- panic paths.
+
+Formal verification SHOULD establish the ownership, destruction, and control-flow invariants independently of ordinary test coverage.
+
+## **20. Open design questions**
+
+The following decisions remain unresolved.
+
+| ID               | Question                                                                                                          | Why it matters                                                            |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `TTH-009-OQ-001` | Should Tether support stack unwinding at all, or make abort the default?                                          | Determines runtime complexity, cleanup guarantees, and kernel suitability |
+| `TTH-009-OQ-002` | Should destructors be forbidden from failing, or should a separate fallible-destruction protocol be standardized? | Affects resource cleanup and error propagation                            |
+| `TTH-009-OQ-003` | Should ignoring `Result` be a hard compile error or a configurable diagnostic?                                    | Determines how strictly the compiler enforces error handling              |
+| `TTH-009-OQ-004` | Should panic be permitted in safe code?                                                                           | Determines how panic effects interact with safety guarantees              |
+| `TTH-009-OQ-005` | Should error types require a common trait, or remain structurally unrestricted?                                   | Affects interoperability and generic error handling                       |
+| `TTH-009-OQ-006` | Should error conversion use only explicit `From` implementations, or also support explicit conversion operators?  | Determines conversion ergonomics and ambiguity                            |
+| `TTH-009-OQ-007` | Should the standard library include error chaining and dynamic error objects?                                     | Affects diagnostics, allocation, and binary size                          |
+| `TTH-009-OQ-008` | What should happen when a task panics?                                                                            | Determines default task isolation and supervision behavior                |
+| `TTH-009-OQ-009` | Should mutex poisoning be part of the standard synchronization contract?                                          | Determines consistency recovery semantics                                 |
+| `TTH-009-OQ-010` | Should panic diagnostics use a standardized fixed-size record?                                                    | Important for kernels and allocation-free crash handling                  |
+| `TTH-009-OQ-011` | Should contract violations share panic semantics or have a separate failure channel?                              | Affects formal verification and runtime enforcement                       |
+| `TTH-009-OQ-012` | Should recoverable errors support multiple simultaneous causes?                                                   | Affects batch operations and error aggregation                            |
+
+## **21. Initial recommendations**
+
+My recommended baseline is:
+
+| OQ           | Recommendation                                                                                      |
+| ------------ | --------------------------------------------------------------------------------------------------- |
+| `009-OQ-001` | Support optional unwinding, but default to abort for kernel and low-level profiles                  |
+| `009-OQ-002` | Ordinary destructors MUST NOT fail; provide explicit fallible close/release operations              |
+| `009-OQ-003` | Ignored `Result` is a hard compile error unless explicitly discarded                                |
+| `009-OQ-004` | Permit panic in safe code, but require explicit panic effects and policies                          |
+| `009-OQ-005` | Keep error types structurally unrestricted; provide an optional standard `Error` trait              |
+| `009-OQ-006` | Use explicit `From` conversions and prohibit implicit conversion                                    |
+| `009-OQ-007` | Support static error chains initially; defer dynamic error objects to an optional library layer     |
+| `009-OQ-008` | Task panic becomes a join-visible failure; supervision policy controls broader consequences         |
+| `009-OQ-009` | Standard mutex supports poisoning, but poisoning is not required for memory safety                  |
+| `009-OQ-010` | Standardize a fixed-size panic record for constrained and kernel environments                       |
+| `009-OQ-011` | Give contract violations a distinct classification, with explicit mapping to error, panic, or abort |
+| `009-OQ-012` | Support explicit bounded error aggregation; no implicit multi-error collection                      |
+
+**One important architectural decision:** Tether should not use exceptions as its primary error-handling mechanism. `Result` should remain the ordinary recoverable-failure mechanism. Unwinding, if implemented, should be a separate runtime capability used for panic cleanup, not an alternative way to return routine errors.
+
+That keeps error propagation inspectable by the compiler, compatible with allocation-free execution, and straightforward to reason about formally. It also avoids making every kernel subsystem carry the runtime complexity of a general-purpose exception system.
+
+# **TTH-010: Unsafe Operations and Trusted Computing Base**
+
+
+
+Proposed specification
+
+Language semantics
+
+
+
+**Specification ID:** `TTH-010`\
+**Title:** Unsafe Operations and Trusted Computing Base\
+**Status:** Proposed, awaiting design-question resolution\
+**Dependencies:** TTH-001 through TTH-009\
+**Primary concern:** Define the boundaries of unsafe operations, the obligations imposed on programmers using them, and the components that must be trusted to preserve Tether's safety guarantees.
+
+## **1. Design objectives**
+
+Tether is intended for systems programming, where direct hardware access, memory manipulation, foreign interfaces, and low-level concurrency are unavoidable.
+
+The language must provide these capabilities without allowing unsafe operations to silently undermine the guarantees of safe code.
+
+Tether MUST:
+
+1. Explicitly identify operations that require unsafe authority.
+2. Define the obligations associated with every unsafe operation.
+3. Prevent unsafe code from automatically making its callers unsafe.
+4. Preserve safe abstractions around internally unsafe implementations.
+5. Make unsafe boundaries visible to static analysis and formal verification.
+6. Minimize the trusted computing base (TCB).
+7. Support independent verification of unsafe abstractions.
+8. Prevent undefined behavior from being treated as an ordinary recoverable failure.
+9. Define how unsafe operations interact with ownership, lifetimes, provenance, concurrency, and hardware access.
+10. Permit controlled extensions for OS development, drivers, allocators, runtimes, and architecture-specific code.
+
+**Fundamental principle:** Unsafe code may assume additional responsibilities, but it does not receive permission to violate the language's fundamental semantic rules without consequences.
+
+## **2. Definition of unsafe**
+
+An operation is unsafe when its correctness depends on conditions that cannot be established entirely by the language's ordinary static guarantees.
+
+Examples include:
+
+- dereferencing raw pointers,
+- constructing references from raw memory,
+- manipulating pointer provenance,
+- accessing memory-mapped hardware,
+- performing architecture-specific instructions,
+- implementing custom allocators,
+- implementing synchronization primitives,
+- manually managing object initialization,
+- calling foreign functions with externally defined contracts,
+- manipulating page tables or physical memory,
+- implementing low-level memory reclamation,
+- accessing hardware resources with externally controlled lifetimes.
+
+Unsafe does not mean that an operation is inherently incorrect.
+
+It means that the compiler cannot establish all required safety conditions from ordinary language rules alone.
+
+### **2.1 Unsafe is not a runtime mode**
+
+Entering an unsafe block does not disable runtime safety mechanisms globally.
+
+It does not:
+
+- disable ownership checking,
+- disable type checking,
+- disable effect checking,
+- permit arbitrary aliasing,
+- remove lifetime rules,
+- authorize undeclared effects,
+- disable bounds checks automatically,
+- authorize arbitrary memory access.
+
+Unsafe grants permission to perform specifically designated operations.
+
+## **3. Unsafe syntax**
+
+Tether uses Rust-style syntax.
+
+### **3.1 Unsafe blocks**
+
+```
+unsafe {
+    perform_raw_operation();
+}
+```
+
+Unsafe operations MUST occur inside an explicitly declared unsafe context.
+
+The compiler MUST reject unsafe operations outside such a context unless a narrowly defined language construct explicitly authorizes them.
+
+### **3.2 Unsafe functions**
+
+```
+pub unsafe fn read_hardware_register(
+    address: *const u32,
+) -> u32 {
+    unsafe {
+        address.read_volatile()
+    }
+}
+```
+
+An unsafe function declares that its caller must satisfy documented preconditions.
+
+Calling it requires an unsafe context.
+
+Its implementation must independently satisfy all applicable obligations.
+
+An unsafe function does not automatically make every operation in its body valid. The compiler continues enforcing all safety rules that remain statically applicable.
+
+### **3.3 Unsafe trait implementations**
+
+```
+unsafe impl Send for DeviceHandle {}
+```
+
+An unsafe trait implementation means the implementer is responsible for establishing the trait's safety contract.
+
+The compiler MUST verify the structural requirements it can establish, but the programmer is responsible for the remaining semantic obligations.
+
+### **3.4 Unsafe trait declarations**
+
+```
+unsafe trait DeviceAccess {
+    unsafe fn read_register(&self, offset: usize) -> u32;
+}
+```
+
+An unsafe trait communicates that implementing or using the abstraction involves additional safety obligations.
+
+The exact distinction between unsafe trait implementation and unsafe trait method invocation must be explicit in the trait's contract.
+
+## **4. Unsafe operation categories**
+
+Tether defines the following categories.
+
+| Category                   | Examples                                | Principal obligation                                 |
+| -------------------------- | --------------------------------------- | ---------------------------------------------------- |
+| Raw memory access          | Pointer dereference, pointer arithmetic | Valid address, provenance, alignment, initialization |
+| Object construction        | Constructing `T` from raw storage       | Valid representation and initialization              |
+| Lifetime manipulation      | Extending or shortening lifetimes       | No reference outliving its referent                  |
+| Aliasing manipulation      | Creating mutable references             | Exclusive access and aliasing validity               |
+| Allocation internals       | Custom allocator implementation         | Correct storage, alignment, and reclamation          |
+| Concurrency internals      | Lock-free primitives                    | Correct synchronization and memory ordering          |
+| Hardware access            | MMIO, DMA, privileged instructions      | Correct device and architectural contracts           |
+| Foreign interoperability   | FFI calls                               | ABI, layout, ownership, and lifetime correctness     |
+| Architecture-specific code | Inline assembly, CPU state manipulation | Correct instruction and machine-state behavior       |
+| Runtime internals          | Panic handlers, task switching          | Runtime invariants and execution-context correctness |
+
+Each category SHOULD have a corresponding safety contract in the language reference.
+
+## **5. Unsafe operation contracts**
+
+Every unsafe operation MUST have a defined safety contract.
+
+The contract must identify:
+
+- preconditions,
+- postconditions,
+- memory requirements,
+- ownership requirements,
+- lifetime requirements,
+- concurrency requirements,
+- permitted execution contexts,
+- relevant effects,
+- failure behavior.
+
+### **5.1 Example: raw pointer dereference**
+
+Conceptual signature:
+
+```
+unsafe fn read<T>(pointer: *const T) -> T;
+```
+
+Safety requirements include:
+
+1. The pointer must be valid for the required access.
+2. The pointer must have valid provenance for the referenced allocation.
+3. The address must satisfy `T`'s alignment requirements.
+4. The referenced object must be initialized.
+5. The object's lifetime must remain active throughout the read.
+6. The memory must be readable under its current permissions.
+7. The access must not violate aliasing rules.
+8. The operation must be valid for the memory domain.
+9. Any concurrent access must obey TTH-008.
+10. The operation must not interpret MMIO or device memory as ordinary memory unless explicitly permitted.
+
+A pointer's non-null value does not establish any of these conditions by itself.
+
+### **5.2 Safety documentation**
+
+Unsafe functions, traits, and abstractions MUST document their safety requirements.
+
+The documentation SHOULD use a standardized structure:
+
+```
+/// Reads an initialized object through a raw pointer.
+///
+/// # Safety
+///
+/// - `pointer` must have valid provenance.
+/// - `pointer` must be properly aligned.
+/// - The referenced object must be initialized and alive.
+/// - The memory must be readable.
+/// - The access must satisfy the aliasing and concurrency rules.
+pub unsafe fn read_object<T>(pointer: *const T) -> T {
+    // Implementation
+}
+```
+
+The compiler SHOULD provide a diagnostic when a public unsafe API lacks a safety contract.
+
+Documentation is not itself proof of correctness. It defines the obligations that verification and review must assess.
+
+## **6. Unsafe boundaries and safe abstractions**
+
+Unsafe code SHOULD be encapsulated behind safe interfaces whenever possible.
+
+Example:
+
+```
+pub struct Buffer {
+    pointer: NonNull<u8>,
+    length: usize,
+    capacity: usize,
+}
+
+impl Buffer {
+    pub fn as_slice(&self) -> &[u8] {
+        unsafe {
+            core::slice::from_raw_parts(
+                self.pointer.as_ptr(),
+                self.length,
+            )
+        }
+    }
+}
+```
+
+This abstraction is sound only if its implementation guarantees:
+
+- the pointer remains valid,
+- the allocation remains alive,
+- the length does not exceed the allocation,
+- all elements are initialized,
+- alignment requirements are met,
+- no conflicting mutable access exists.
+
+The safe public method must establish all conditions required by the unsafe operation.
+
+### **6.1 Abstraction soundness**
+
+A safe abstraction is sound if every execution permitted by its public interface preserves the language's safety invariants.
+
+Formally:
+
+\\[ SafeInterface \Rightarrow SafetyInvariants \\]
+
+This implication must hold for every valid caller, not merely for the implementation's expected usage.
+
+### **6.2 Unsafe encapsulation**
+
+The compiler SHOULD support analysis that identifies unsafe operations and their enclosing abstractions.
+
+A public safe function MUST NOT expose an obligation that callers cannot discover or satisfy through its declared interface.
+
+### **6.3 Unsafe propagation**
+
+Unsafe implementation details do not automatically propagate to callers.
+
+For example, a safe allocator API may internally use raw pointers and unsafe operations while maintaining a sound ownership contract.
+
+However, if a function's preconditions require callers to uphold conditions that cannot be checked by its safe interface, the function MUST be unsafe.
+
+## **7. Raw pointers and provenance**
+
+TTH-005 defines the memory model. TTH-010 defines the unsafe operations that interact with it.
+
+### **7.1 Raw pointer operations**
+
+Raw pointers may represent addresses that are not currently valid references.
+
+They may be:
+
+- null,
+- dangling,
+- uninitialized,
+- out of bounds,
+- associated with inactive storage,
+- associated with device memory,
+- associated with physical memory mappings.
+
+A raw pointer MUST NOT automatically be treated as a valid reference.
+
+### **7.2 Pointer arithmetic**
+
+Unsafe pointer arithmetic MUST preserve the language's provenance rules.
+
+The compiler MUST distinguish:
+
+- address calculation,
+- pointer derivation,
+- allocation-relative offset calculation,
+- pointer-to-integer conversion,
+- integer-to-pointer reconstruction.
+
+Integer arithmetic MUST NOT silently manufacture valid pointer provenance.
+
+### **7.3 Exposed addresses**
+
+Converting a pointer into an integer may expose its numerical address.
+
+This does not transfer ownership or grant permission to dereference the resulting integer.
+
+Reconstruction of pointers from exposed addresses MUST follow a separately specified provenance-recovery operation.
+
+### **7.4 Reference construction**
+
+Constructing a reference from a raw pointer requires proof of:
+
+- non-nullness,
+- alignment,
+- validity,
+- initialization,
+- lifetime,
+- aliasing correctness,
+- memory permissions,
+- concurrency compatibility.
+
+A mutable reference additionally requires exclusive access for its entire lifetime.
+
+## **8. Manual object initialization and destruction**
+
+Unsafe code may construct objects in uninitialized storage.
+
+Tether provides explicit initialization-state tracking.
+
+Conceptual example:
+
+```
+let mut storage: Uninit<DeviceState> = Uninit::new();
+
+unsafe {
+    storage.write(DeviceState::new());
+}
+
+let state: DeviceState = unsafe {
+    storage.assume_init()
+};
+```
+
+The compiler MUST enforce the applicable initialization-state transitions.
+
+### **8.1 Initialization obligations**
+
+An unsafe initialization operation MUST establish:
+
+- every required field is initialized,
+- every field has a valid representation,
+- alignment is correct,
+- no field is initialized twice without a valid replacement operation,
+- the resulting object satisfies its type invariants.
+
+### **8.2 Destruction obligations**
+
+Manual destruction MUST ensure:
+
+- the object is initialized,
+- the object is destroyed exactly once,
+- no valid references remain,
+- no concurrent access remains,
+- the storage is not reclaimed prematurely.
+
+Destruction and storage reclamation remain distinct operations under TTH-005.
+
+## **9. Unsafe concurrency**
+
+Concurrency primitives frequently require unsafe implementation details.
+
+Examples include:
+
+- mutexes,
+- spinlocks,
+- atomic wrappers,
+- lock-free queues,
+- reference counters,
+- hazard pointers,
+- epoch-based reclamation,
+- RCU implementations,
+- per-CPU data structures.
+
+Unsafe concurrency implementations MUST satisfy TTH-008's memory model.
+
+### **9.1 Atomic ordering**
+
+Unsafe code MUST NOT treat atomic operations as ordinary memory accesses.
+
+It must respect the specified memory orderings and target guarantees.
+
+### **9.2 Data-race freedom**
+
+Unsafe code may violate safe-code data-race guarantees only if the operation is explicitly outside the safe concurrency contract.
+
+However, a public safe abstraction MUST remain data-race-free under every valid use.
+
+### **9.3 Reclamation**
+
+Unsafe reclamation code MUST establish that no outstanding access can reference reclaimed storage.
+
+A successful pointer comparison or reference count reaching zero is not automatically sufficient without the relevant synchronization and ownership protocol.
+
+### **9.4 Thread-safety implementations**
+
+Unsafe `Send` and `Sync` implementations MUST document their safety arguments.
+
+The compiler SHOULD expose these implementations to static analysis and formal verification.
+
+## **10. Hardware and privileged operations**
+
+Tether must support low-level hardware programming without confusing hardware authority with ordinary memory safety.
+
+### **10.1 MMIO**
+
+MMIO operations require explicit device-memory access abstractions.
+
+```
+unsafe {
+    device.registers.status.read()
+}
+```
+
+The operation must satisfy:
+
+- valid mapping,
+- correct access width,
+- device-specific alignment,
+- permitted access type,
+- correct volatility,
+- correct architecture-specific ordering.
+
+Volatile access MUST NOT be interpreted as synchronization.
+
+### **10.2 DMA**
+
+DMA operations require explicit CPU/device ownership transitions.
+
+Unsafe DMA code MUST establish:
+
+- valid DMA mapping,
+- correct device ownership,
+- cache maintenance where required,
+- descriptor ordering,
+- completion handling,
+- safe cancellation,
+- no premature reclamation.
+
+### **10.3 Privileged instructions**
+
+Privileged instructions MUST be represented through architecture-specific interfaces.
+
+The compiler MUST verify that the target architecture supports the required instruction or produce a compilation error.
+
+Runtime privilege checks may still be required.
+
+### **10.4 Inline assembly**
+
+Tether supports inline assembly through an explicitly unsafe interface.
+
+Illustrative syntax:
+
+```
+unsafe {
+    asm!(
+        "cli",
+        options(nomem, nostack)
+    );
+}
+```
+
+The compiler MUST validate:
+
+- operand constraints,
+- register constraints,
+- clobbers,
+- memory effects,
+- stack effects,
+- control-flow behavior,
+- target architecture compatibility.
+
+Incorrectly declaring `nomem`, `nostack`, or other assembly properties can invalidate compiler assumptions. Such declarations are part of the unsafe contract.
+
+## **11. Foreign-function interfaces**
+
+Calling foreign code is not automatically unsafe in every case, but foreign boundaries must be governed by explicit contracts.
+
+### **11.1 Unsafe foreign calls**
+
+A foreign call MUST be unsafe when correctness depends on caller obligations that Tether cannot establish.
+
+Examples:
+
+- pointer validity,
+- buffer length,
+- ownership transfer,
+- external object lifetime,
+- callback lifetime,
+- thread-safety assumptions.
+
+### **11.2 Safe foreign wrappers**
+
+A foreign function may be wrapped in a safe Tether interface if the wrapper establishes every required safety condition.
+
+```
+pub fn parse_external_data(
+    input: &[u8],
+) -> Result<ParsedData, ParseError> {
+    // Validate inputs and manage foreign resources.
+}
+```
+
+The wrapper must account for foreign failure behavior, allocation, ownership, and ABI constraints.
+
+### **11.3 ABI trust**
+
+The compiler may verify that declared ABI layouts match Tether's representation rules.
+
+It cannot automatically establish that a foreign implementation obeys its documented contract.
+
+That obligation remains part of the external trust boundary.
+
+## **12. Unsafe attributes and declarations**
+
+Tether uses Rust-style attributes to mark specialized behavior.
+
+Illustrative attributes:
+
+```
+#[unsafe_operation(raw_memory_access)]
+#[unsafe_contract("MEMORY-READ-001")]
+```
+
+These are proposed metadata conventions, not finalized syntax.
+
+The language SHOULD support machine-readable safety contracts that connect unsafe operations to:
+
+- TTH-005 memory invariants,
+- TTH-008 concurrency invariants,
+- TTH-009 failure semantics,
+- TTH-006 formal verification obligations.
+
+The compiler SHOULD be able to report which public interfaces depend on which unsafe operations.
+
+## **13. Undefined behavior**
+
+Undefined behavior (UB) occurs when a program violates a fundamental language requirement for which the specification provides no defined execution semantics.
+
+Examples include:
+
+- invalid reference construction,
+- invalid aliasing,
+- use-after-free,
+- double destruction,
+- reading uninitialized values,
+- invalid enum discriminants,
+- invalid object representation,
+- data races where forbidden,
+- violating required atomic semantics,
+- violating provenance requirements.
+
+### **13.1 UB is not a recoverable error**
+
+Undefined behavior MUST NOT be modeled as an ordinary `Result` error.
+
+Once a program executes an operation that violates a UB precondition, the language does not promise ordinary execution semantics for the affected execution.
+
+### **13.2 Compiler assumptions**
+
+The compiler may optimize under the language's defined semantic rules.
+
+It MUST NOT assume additional safety properties that Tether does not actually guarantee.
+
+### **13.3 UB containment**
+
+The language SHOULD minimize the scope of unsafe assumptions and make invalid operations detectable through:
+
+- compile-time checks,
+- runtime checks,
+- sanitizers,
+- formal verification,
+- debugging instrumentation.
+
+Runtime detection does not make UB recoverable or retroactively define the invalid operation.
+
+## **14. Trusted computing base**
+
+The trusted computing base consists of components whose correctness is necessary to establish the language's claimed guarantees.
+
+Tether must minimize this set.
+
+### **14.1 Proposed TCB components**
+
+| Component                   | Trust requirement                                                      |
+| --------------------------- | ---------------------------------------------------------------------- |
+| Tether frontend             | Correct parsing, typing, ownership, and safety enforcement             |
+| Tether-to-LLVM lowering     | Preservation of source semantics                                       |
+| LLVM backend                | Correct implementation of LLVM IR semantics and target code generation |
+| Target architecture         | Correct execution of specified machine instructions                    |
+| Runtime                     | Correct implementation of required runtime guarantees                  |
+| Core standard library       | Soundness of safe abstractions                                         |
+| Boot/runtime initialization | Correct establishment of initial machine state                         |
+| Unsafe application code     | Correctness of programmer-supplied unsafe contracts                    |
+| Foreign libraries           | Correctness of relied-upon external contracts                          |
+
+Not every component must necessarily be trusted for every property.
+
+The TCB should be defined per guarantee.
+
+For example, memory safety may depend on the frontend, lowering, backend, runtime, and relevant hardware behavior, while a pure arithmetic proof may depend on a smaller subset.
+
+### **14.2 TCB minimization**
+
+Tether SHOULD:
+
+1. Keep unsafe operations small and explicit.
+2. Separate trusted checking from untrusted solving.
+3. Verify compiler intermediate representations.
+4. Use independently checkable proof certificates.
+5. Minimize runtime dependencies.
+6. Prefer simple, auditable runtime components.
+7. Avoid unnecessary compiler plugins in trusted compilation paths.
+8. Make foreign trust assumptions explicit.
+9. Separate optional tooling from mandatory safety enforcement.
+
+### **14.3 Solver trust**
+
+SMT solvers and automated theorem provers SHOULD NOT automatically enter the TCB.
+
+A solver may produce a proof or certificate that an independent checker validates.
+
+The checker, not the unverified solver result, is the trusted component.
+
+The proof checker itself must be small enough to audit and must have a defined semantic relationship to the property being verified.
+
+## **15. Verification architecture**
+
+TTH-010 integrates with TTH-006's formal verification system.
+
+Unsafe code should receive a stronger verification path than ordinary safe code.
+
+### **15.1 Verification levels**
+
+| Level | Verification method      | Guarantee                                                |
+| ----- | ------------------------ | -------------------------------------------------------- |
+| U0    | Explicit unsafe boundary | Operation is visibly marked                              |
+| U1    | Static structural checks | Statically detectable obligations checked                |
+| U2    | Runtime instrumentation  | Selected violations detected during execution            |
+| U3    | Contract verification    | Preconditions and postconditions verified                |
+| U4    | Formal proof             | Relevant safety properties mathematically established    |
+| U5    | Independent validation   | Proof artifacts or implementations independently checked |
+
+These levels describe verification evidence, not a universal ranking of program quality.
+
+A component may have different verification levels for different properties.
+
+### **15.2 Verification obligations**
+
+Each unsafe abstraction SHOULD have a verification record containing:
+
+- unsafe operations used,
+- safety contracts,
+- preconditions,
+- postconditions,
+- ownership invariants,
+- memory invariants,
+- concurrency invariants,
+- assumptions about hardware and foreign code,
+- test evidence,
+- proof evidence,
+- known limitations.
+
+### **15.3 Proof assumptions**
+
+A proof is valid only under its declared assumptions.
+
+For example, a DMA safety proof may assume:
+
+- a specified device behavior,
+- a specific cache-coherence model,
+- correct completion notification,
+- a specific IOMMU configuration.
+
+Those assumptions must not be presented as properties proven by the Tether compiler.
+
+## **16. Compiler enforcement**
+
+The Tether compiler MUST:
+
+1. Reject unsafe operations outside authorized contexts.
+2. Verify all statically checkable preconditions.
+3. Track unsafe operation locations.
+4. Track unsafe dependencies across abstractions.
+5. Preserve ownership and lifetime analysis within unsafe code where applicable.
+6. Enforce declared effects.
+7. Reject invalid unsafe trait implementations where violations are statically detectable.
+8. Prevent unsafe operations from silently changing safe interface contracts.
+9. Preserve source-level safety assumptions during LLVM lowering.
+10. Produce diagnostics identifying the violated contract or missing obligation.
+
+### **16.1 Unsafe audit information**
+
+The compiler SHOULD be able to produce an unsafe-operation report containing:
+
+- source location,
+- enclosing function or abstraction,
+- operation category,
+- required safety contract,
+- related memory regions,
+- related execution contexts,
+- declared effects,
+- verification status.
+
+### **16.2 Whole-program analysis**
+
+Whole-program analysis SHOULD identify:
+
+- public safe interfaces backed by unsafe implementations,
+- unsafe dependencies reachable from critical entry points,
+- unsafe operations in interrupt handlers,
+- unsafe operations in allocators,
+- unsafe operations in synchronization primitives,
+- unsafe operations in boot and shutdown paths.
+
+This makes the unsafe surface measurable instead of leaving it scattered throughout a large codebase.
+
+## **17. Runtime and debugging support**
+
+The standard runtime SHOULD support optional instrumentation.
+
+Possible facilities:
+
+- bounds checking,
+- pointer validity checking,
+- initialization tracking,
+- allocation tracking,
+- use-after-free detection,
+- data-race detection,
+- lock-order diagnostics,
+- stack protection,
+- integer overflow checks,
+- invalid representation checks.
+
+Instrumentation MUST be distinguishable from the language's mandatory semantics.
+
+Disabling a sanitizer MUST NOT disable mandatory safety guarantees.
+
+The runtime SHOULD support a minimal configuration suitable for kernel and embedded environments, where dynamic instrumentation may be unavailable.
+
+## **18. Formal invariants**
+
+| ID                | Invariant                    | Requirement                                                  |
+| ----------------- | ---------------------------- | ------------------------------------------------------------ |
+| `TTH-UNS-INV-001` | Explicit Unsafe Boundary     | Unsafe operations require explicit authorization             |
+| `TTH-UNS-INV-002` | Safety Contract              | Unsafe operations have defined obligations                   |
+| `TTH-UNS-INV-003` | Safe Abstraction Soundness   | Safe interfaces preserve mandatory safety guarantees         |
+| `TTH-UNS-INV-004` | Ownership Preservation       | Unsafe operations do not silently invalidate ownership rules |
+| `TTH-UNS-INV-005` | Lifetime Preservation        | Reference lifetimes remain valid                             |
+| `TTH-UNS-INV-006` | Provenance Preservation      | Pointer operations obey provenance semantics                 |
+| `TTH-UNS-INV-007` | Initialization Validity      | Constructed objects have valid representations               |
+| `TTH-UNS-INV-008` | Exactly-Once Destruction     | Objects are destroyed according to their lifecycle           |
+| `TTH-UNS-INV-009` | Concurrency Soundness        | Unsafe concurrency abstractions satisfy TTH-008              |
+| `TTH-UNS-INV-010` | Hardware Contract Compliance | Hardware operations obey platform contracts                  |
+| `TTH-UNS-INV-011` | ABI Contract Compliance      | Foreign interfaces obey declared ABI requirements            |
+| `TTH-UNS-INV-012` | TCB Accountability           | Trusted components and assumptions are identifiable          |
+| `TTH-UNS-INV-013` | Verification Integrity       | Verification claims match actual proof evidence              |
+| `TTH-UNS-INV-014` | Backend Preservation         | LLVM lowering preserves language semantics                   |
+| `TTH-UNS-INV-015` | UB Classification            | Undefined behavior is not treated as recoverable failure     |
+| `TTH-UNS-INV-016` | Unsafe Auditability          | Unsafe operations can be enumerated and inspected            |
+| `TTH-UNS-INV-017` | No Implicit Trust Expansion  | Unsafe code does not silently enlarge caller obligations     |
+
+## **19. Required testing**
+
+The compiler, runtime, and standard library MUST include tests covering:
+
+| Test ID       | Test area                             |
+| ------------- | ------------------------------------- |
+| `TTH-UNS-001` | Unsafe block enforcement              |
+| `TTH-UNS-002` | Unsafe function invocation            |
+| `TTH-UNS-003` | Unsafe trait implementation           |
+| `TTH-UNS-004` | Missing safety documentation          |
+| `TTH-UNS-005` | Raw pointer validity                  |
+| `TTH-UNS-006` | Pointer alignment                     |
+| `TTH-UNS-007` | Pointer provenance                    |
+| `TTH-UNS-008` | Pointer arithmetic bounds             |
+| `TTH-UNS-009` | Invalid reference construction        |
+| `TTH-UNS-010` | Mutable aliasing violations           |
+| `TTH-UNS-011` | Uninitialized object access           |
+| `TTH-UNS-012` | Invalid object representation         |
+| `TTH-UNS-013` | Partial initialization                |
+| `TTH-UNS-014` | Manual destruction                    |
+| `TTH-UNS-015` | Double destruction                    |
+| `TTH-UNS-016` | Use-after-free                        |
+| `TTH-UNS-017` | Custom allocator soundness            |
+| `TTH-UNS-018` | Unsafe Send implementation            |
+| `TTH-UNS-019` | Unsafe Sync implementation            |
+| `TTH-UNS-020` | Lock-free algorithm correctness       |
+| `TTH-UNS-021` | Memory reclamation correctness        |
+| `TTH-UNS-022` | MMIO access constraints               |
+| `TTH-UNS-023` | DMA ownership transitions             |
+| `TTH-UNS-024` | Privileged instruction validation     |
+| `TTH-UNS-025` | Inline assembly constraints           |
+| `TTH-UNS-026` | Foreign ABI compatibility             |
+| `TTH-UNS-027` | Foreign ownership violations          |
+| `TTH-UNS-028` | Safe wrapper soundness                |
+| `TTH-UNS-029` | Unsafe dependency reporting           |
+| `TTH-UNS-030` | TCB report generation                 |
+| `TTH-UNS-031` | Proof certificate validation          |
+| `TTH-UNS-032` | LLVM lowering preservation            |
+| `TTH-UNS-033` | Sanitizer detection                   |
+| `TTH-UNS-034` | Optimization-level consistency        |
+| `TTH-UNS-035` | Architecture-specific unsafe behavior |
+
+Negative tests MUST confirm that invalid programs are rejected where the violation is statically detectable.
+
+Dynamic tests and formal proofs MUST cover the remaining obligations where appropriate.
+
+## **20. Security considerations**
+
+Unsafe code is a major potential source of security vulnerabilities.
+
+Tether SHOULD explicitly connect unsafe verification with security properties.
+
+Relevant concerns include:
+
+- arbitrary memory access,
+- privilege escalation,
+- use-after-free exploitation,
+- race conditions,
+- integer overflow leading to invalid memory operations,
+- DMA attacks,
+- malicious or compromised foreign libraries,
+- incorrect page-table permissions,
+- speculative execution behavior,
+- side-channel exposure,
+- incorrect cryptographic memory handling.
+
+The language's unsafe model MUST NOT claim to eliminate vulnerabilities caused by malicious hardware, compromised firmware, incorrect external assumptions, or unverified foreign implementations.
+
+Instead, these must be represented in the system's threat model and trust assumptions.
+
+## **21. Open design questions**
+
+These are intentionally unresolved. The recommendations are not binding, since the language's safety boundary is one of the decisions that deserves deliberate control.
+
+| ID               | Question                                                                                                                                        | Why it matters                                          |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `TTH-010-OQ-001` | Should unsafe operations be permitted only inside `unsafe` blocks, or should certain categories require more specialized contexts?              | Determines the granularity of unsafe authority          |
+| `TTH-010-OQ-002` | Should unsafe functions require mandatory machine-readable safety contracts?                                                                    | Determines how much the compiler can analyze            |
+| `TTH-010-OQ-003` | Should safe code be allowed to call unsafe functions through verified wrappers only, or should additional compiler-recognized exceptions exist? | Defines safe/unsafe abstraction boundaries              |
+| `TTH-010-OQ-004` | Should unsafe trait implementations require formal proof, or should documented contracts and static checks suffice by default?                  | Determines the verification burden                      |
+| `TTH-010-OQ-005` | Should pointer provenance be enforced entirely by the language, or should an explicit exposed-address recovery mechanism exist?                 | Affects hardware and allocator programming              |
+| `TTH-010-OQ-006` | Should inline assembly be permitted in ordinary unsafe code, or require a separate architecture-specific module or capability?                  | Affects portability and compiler trust                  |
+| `TTH-010-OQ-007` | Should the compiler support a formal unsafe-operation dependency graph?                                                                         | Enables TCB analysis and auditing                       |
+| `TTH-010-OQ-008` | Which components belong in the mandatory TCB, and which guarantees can be independently verified?                                               | Defines the actual trusted boundary                     |
+| `TTH-010-OQ-009` | Should verified unsafe abstractions carry machine-checkable proof certificates?                                                                 | Enables independent verification and reuse              |
+| `TTH-010-OQ-010` | Should unsafe code be allowed to violate memory safety locally if it guarantees that no violation escapes the abstraction?                      | Defines the permissible scope of unsafe implementations |
+| `TTH-010-OQ-011` | Should runtime instrumentation be standardized by the language or left to compiler tooling?                                                     | Affects portability and implementation complexity       |
+| `TTH-010-OQ-012` | Should unsafe code have separate effect declarations for hardware, memory, and privilege operations?                                            | Integrates unsafe authority with TTH-007                |
+| `TTH-010-OQ-013` | Should the language define an explicit trusted module or trusted crate mechanism?                                                               | Allows deliberate trust boundaries                      |
+| `TTH-010-OQ-014` | Should unsafe code be subject to stronger restrictions in kernel, interrupt, and real-time profiles?                                            | Prevents context-incompatible operations                |
+| `TTH-010-OQ-015` | Should the compiler support whole-program unsafe surface minimization and quantitative TCB metrics?                                             | Makes safety exposure measurable                        |
+# **TTH-011: C Interoperability**
+
+
+
+Proposed specification
+
+Language interoperability
+
+
+
+**Specification ID:** `TTH-011`\
+**Title:** C Interoperability\
+**Status:** Proposed, awaiting design-question resolution\
+**Dependencies:** TTH-001 through TTH-010\
+**Primary concern:** Define a safe, predictable, and ABI-compatible interface between Tether and C programs, libraries, operating-system components, firmware, and hardware-facing code.
+
+## **1. Design objectives**
+
+C interoperability is essential for Tether's intended systems-programming domain.
+
+Existing operating systems, firmware interfaces, device drivers, bootloaders, runtimes, and low-level libraries expose extensive C interfaces. Tether must be able to consume and provide these interfaces without compromising its internal guarantees.
+
+Tether MUST:
+
+1. Support the C ABI on every target that advertises C interoperability.
+2. Support importing and exporting C-compatible functions.
+3. Support C-compatible data layouts.
+4. Define explicit ownership and lifetime rules at FFI boundaries.
+5. Define how C pointers, arrays, strings, and structures are represented.
+6. Handle C variadic functions through an explicit interoperability mechanism.
+7. Define how C callbacks interact with Tether execution and ownership.
+8. Prevent unsupported exceptions, panics, and unwinding from crossing ABI boundaries.
+9. Support interoperability with C atomics and platform synchronization primitives under explicit rules.
+10. Provide a reliable C header-generation mechanism.
+11. Support separate compilation and linking with existing C toolchains.
+12. Preserve Tether safety guarantees outside explicitly unsafe interoperability boundaries.
+
+**Core principle:** C interoperability must reproduce the platform's actual C ABI, not invent a superficially similar interface.
+
+## **2. C ABI model**
+
+Tether defines an explicit foreign calling convention:
+
+```
+extern "C"
+```
+
+Example:
+
+```
+extern "C" {
+    fn puts(message: *const c_char) -> c_int;
+}
+```
+
+Exporting a Tether function:
+
+```
+#[no_mangle]
+pub extern "C" fn tether_initialize() -> c_int {
+    0
+}
+```
+
+The `extern "C"` declaration specifies the calling convention and ABI contract.
+
+It does not automatically guarantee that all types in the function signature are C-compatible.
+
+### **2.1 ABI properties**
+
+The target's C ABI determines:
+
+- argument passing,
+- return-value passing,
+- register usage,
+- stack layout,
+- stack alignment,
+- aggregate classification,
+- structure return conventions,
+- variadic argument conventions,
+- symbol naming,
+- calling convention preservation,
+- unwind compatibility.
+
+Tether MUST use the target-specific C ABI implementation rather than assuming a universal ABI.
+
+### **2.2 ABI selection**
+
+The compilation target MUST identify the relevant C ABI.
+
+Examples include:
+
+- System V AMD64 ABI,
+- Microsoft x64 ABI,
+- AAPCS64,
+- platform-specific embedded C ABIs.
+
+The compiler MUST reject an unsupported ABI instead of silently substituting a different calling convention.
+
+### **2.3 ABI compatibility**
+
+Two declarations are ABI-compatible only if their lowered machine-level interfaces agree.
+
+Matching source-level types alone is insufficient.
+
+The compiler SHOULD provide ABI compatibility diagnostics for imported and exported declarations.
+
+## **3. C-compatible types**
+
+Tether distinguishes native Tether types from C-compatible types.
+
+A native Tether type MUST NOT automatically be assumed compatible with a C type of apparently similar shape.
+
+### **3.1 Primitive types**
+
+The standard interoperability module SHOULD provide target-correct C primitive types:
+
+| Tether type   | C equivalent                 |
+| ------------- | ---------------------------- |
+| `c_char`      | `char`                       |
+| `c_schar`     | `signed char`                |
+| `c_uchar`     | `unsigned char`              |
+| `c_short`     | `short`                      |
+| `c_ushort`    | `unsigned short`             |
+| `c_int`       | `int`                        |
+| `c_uint`      | `unsigned int`               |
+| `c_long`      | `long`                       |
+| `c_ulong`     | `unsigned long`              |
+| `c_longlong`  | `long long`                  |
+| `c_ulonglong` | `unsigned long long`         |
+| `c_float`     | `float`                      |
+| `c_double`    | `double`                     |
+| `c_void`      | `void` in foreign signatures |
+
+These aliases MUST reflect the target's actual C implementation.
+
+For example, `c_long` is not universally 64-bit.
+
+### **3.2 Fixed-width integers**
+
+Tether SHOULD expose fixed-width integer aliases corresponding to C's `<stdint.h>` types:
+
+```
+type int8_t = i8;
+type uint8_t = u8;
+
+type int16_t = i16;
+type uint16_t = u16;
+
+type int32_t = i32;
+type uint32_t = u32;
+
+type int64_t = i64;
+type uint64_t = u64;
+```
+
+These aliases are useful for interfaces that explicitly specify bit widths.
+
+They MUST NOT replace the target-dependent C primitive aliases.
+
+### **3.3 Pointer-sized types**
+
+The interoperability module MUST provide:
+
+- `size_t`,
+- `ptrdiff_t`,
+- `intptr_t`,
+- `uintptr_t`.
+
+Their widths and representations MUST match the target C implementation.
+
+### **3.4 Boolean representation**
+
+C `_Bool` and Tether `bool` MUST NOT be assumed ABI-compatible without an explicit target ABI guarantee.
+
+Tether SHOULD expose a dedicated C-compatible boolean representation.
+
+For example:
+
+```
+type c_bool = u8;
+```
+
+This is illustrative. The actual representation MUST follow the target's C ABI.
+
+The compiler MUST NOT assume that arbitrary nonzero byte values can be safely interpreted as a valid Tether `bool`.
+
+### **3.5 Enumerations**
+
+C enumerations have implementation-dependent representation characteristics.
+
+Tether MUST distinguish:
+
+- native Tether enums,
+- C-compatible enums,
+- integer constants representing C enum values.
+
+Example:
+
+```
+#[repr(C)]
+enum DeviceStatus {
+    Ready = 0,
+    Busy = 1,
+    Failed = 2,
+}
+```
+
+The compiler MUST establish whether the representation is valid for the target C ABI.
+
+Unknown foreign discriminants MUST NOT automatically be interpreted as valid Tether enum values.
+
+For forward-compatible interfaces, integer representations or explicitly validated conversion functions SHOULD be preferred.
+
+## **4. Structure and union layout**
+
+C structure layout is one of the most important ABI requirements.
+
+### **4.1 C representation**
+
+Tether uses:
+
+```
+#[repr(C)]
+struct DeviceInfo {
+    id: u32,
+    flags: u32,
+    address: usize,
+}
+```
+
+The compiler MUST reproduce the target C ABI's rules for:
+
+- field ordering,
+- field alignment,
+- padding,
+- aggregate alignment,
+- field offsets,
+- aggregate size.
+
+### **4.2 Layout guarantees**
+
+For a `#[repr(C)]` structure, the compiler MUST provide a layout compatible with the equivalent C structure under the selected target ABI.
+
+It MUST NOT apply field reordering or layout transformations that violate this guarantee.
+
+### **4.3 Packed structures**
+
+Tether SHOULD support:
+
+```
+#[repr(C, packed)]
+struct NetworkHeader {
+    kind: u8,
+    length: u16,
+}
+```
+
+Packed fields may be unaligned.
+
+The compiler MUST prevent safe code from creating ordinary references to fields whose alignment requirements are not satisfied.
+
+Field access may require explicit unaligned operations.
+
+### **4.4 Explicit alignment**
+
+Tether SHOULD support:
+
+```
+#[repr(C, align(16))]
+struct AlignedDescriptor {
+    data: [u8; 16],
+}
+```
+
+The requested alignment MUST be valid for the target and compatible with the C-facing layout contract.
+
+### **4.5 Unions**
+
+Tether MUST support C-compatible unions.
+
+```
+#[repr(C)]
+union RegisterValue {
+    integer: u32,
+    floating: f32,
+}
+```
+
+Reading a union field is unsafe unless the active representation is established.
+
+The compiler MUST NOT infer which field is active merely from the most recently written source-level field when foreign code may modify the memory.
+
+### **4.6 Flexible array members**
+
+C flexible array members require special handling.
+
+Example C declaration:
+
+```
+struct Packet {
+    uint32_t length;
+    uint8_t data[];
+};
+```
+
+Tether SHOULD support an equivalent dynamically sized representation through a header structure and explicitly bounded trailing storage.
+
+It MUST NOT model the flexible array as an ordinary zero-length or fixed-length array without defining the ABI and allocation semantics.
+
+## **5. Function interoperability**
+
+### **5.1 Importing C functions**
+
+Imported functions are declared with an explicit foreign block.
+
+```
+unsafe extern "C" {
+    fn malloc(size: size_t) -> *mut c_void;
+    fn free(pointer: *mut c_void);
+}
+```
+
+Calling an imported function MUST be unsafe when its contract requires caller-side obligations that Tether cannot verify.
+
+The compiler MAY recognize specific platform APIs as having verified safe wrappers, but their underlying foreign calls remain governed by the external contract.
+
+### **5.2 Exporting Tether functions**
+
+Tether functions may be exported to C.
+
+```
+#[no_mangle]
+pub extern "C" fn tether_add(
+    left: c_int,
+    right: c_int,
+) -> c_int {
+    left + right
+}
+```
+
+Exported functions MUST use C-compatible argument and return types.
+
+The compiler MUST reject unsupported source-level types.
+
+### **5.3 Symbol naming**
+
+Tether SHOULD support explicit symbol naming:
+
+```
+#[export_name = "device_initialize"]
+pub extern "C" fn initialize_device() -> c_int {
+    0
+}
+```
+
+Symbol naming MUST be deterministic and compatible with the selected object format and linker.
+
+The compiler MUST diagnose symbol collisions.
+
+### **5.4 Function pointers**
+
+C function pointers MUST be represented using an explicit C calling convention.
+
+```
+type Callback = extern "C" fn(c_int) -> c_int;
+```
+
+A function pointer with a different calling convention MUST NOT be substituted.
+
+Null function pointers require an explicit nullable representation rather than an invalid ordinary function pointer value.
+
+## **6. Pointer interoperability**
+
+### **6.1 C pointers**
+
+C pointers are represented using Tether raw pointers.
+
+```
+*const T
+*mut T
+```
+
+Their use is governed by TTH-005 and TTH-010.
+
+A foreign pointer does not automatically establish:
+
+- ownership,
+- lifetime,
+- alignment,
+- initialization,
+- provenance,
+- thread-safety,
+- memory permissions.
+
+### **6.2 Ownership transfer**
+
+Every FFI API that transfers ownership MUST document the transfer direction.
+
+Possible ownership models:
+
+| Model            | Meaning                                                           |
+| ---------------- | ----------------------------------------------------------------- |
+| Borrowed         | Receiver may use the object only during the permitted lifetime    |
+| Owned transfer   | Receiver becomes responsible for destruction                      |
+| Shared ownership | Multiple parties may retain access under an explicit protocol     |
+| Static           | Object remains valid for the program or platform-defined lifetime |
+| Callback-scoped  | Pointer remains valid only during callback execution              |
+
+Ownership MUST NOT be inferred from pointer mutability.
+
+A `*mut T` does not necessarily imply ownership.
+
+### **6.3 Nullability**
+
+C APIs frequently use null pointers to represent absence or failure.
+
+Tether SHOULD support explicit nullable pointer types or standardized conversion into `Option<NonNull<T>>`.
+
+Example:
+
+```
+fn convert_pointer(
+    pointer: *mut Device,
+) -> Option<NonNull<Device>> {
+    NonNull::new(pointer)
+}
+```
+
+The conversion establishes non-nullness, not validity or ownership.
+
+### **6.4 Pointer lifetime**
+
+Foreign pointers MUST be assigned an explicit lifetime model when used by safe Tether abstractions.
+
+A safe wrapper MUST NOT allow a foreign pointer to outlive the storage it references.
+
+### **6.5 Pointer-to-integer conversion**
+
+C APIs sometimes encode values in pointer-sized integers or use opaque handles.
+
+Tether MUST distinguish:
+
+- actual pointers,
+- opaque handles,
+- integer identifiers,
+- pointer-shaped tokens.
+
+An opaque handle MUST NOT automatically be dereferenceable.
+
+## **7. C strings and byte buffers**
+
+### **7.1 C strings**
+
+C strings are null-terminated byte sequences.
+
+Tether SHOULD provide:
+
+- `CStr`,
+- `CString`,
+- borrowed C-string views,
+- owned C-string storage.
+
+Example:
+
+```
+unsafe extern "C" {
+    fn puts(message: *const c_char) -> c_int;
+}
+
+fn print_message(message: &CStr) -> c_int {
+    unsafe {
+        puts(message.as_ptr())
+    }
+}
+```
+
+### **7.2 String validity**
+
+Tether strings are not automatically C strings.
+
+Conversion MUST account for:
+
+- null termination,
+- embedded null bytes,
+- encoding,
+- lifetime,
+- allocation ownership.
+
+The compiler MUST NOT silently append a terminator to an arbitrary string argument unless the operation explicitly requests conversion.
+
+### **7.3 Encoding**
+
+C's `char *` does not inherently imply UTF-8.
+
+Tether MUST treat foreign C strings as byte sequences until an encoding is explicitly established.
+
+The standard library SHOULD provide validated UTF-8 conversion.
+
+### **7.4 Buffer interfaces**
+
+C APIs commonly represent buffers using pointer-length pairs.
+
+```
+extern "C" fn process_buffer(
+    data: *const u8,
+    length: size_t,
+) -> c_int;
+```
+
+A safe wrapper MUST validate:
+
+- pointer validity when length is nonzero,
+- accessible range,
+- required alignment,
+- lifetime,
+- initialization,
+- mutability requirements.
+
+The special case of a zero-length buffer MUST have explicitly defined pointer requirements.
+
+## **8. C variadic functions**
+
+C supports variadic functions through `...`.
+
+Tether SHOULD support calling C variadic functions, but variadic definitions SHOULD initially be restricted to foreign declarations.
+
+Example:
+
+```
+unsafe extern "C" {
+    fn printf(format: *const c_char, ...) -> c_int;
+}
+```
+
+### **8.1 Argument promotions**
+
+The compiler MUST implement the target C ABI's default argument promotions.
+
+This includes applicable integer promotions and floating-point promotions.
+
+### **8.2 Type restrictions**
+
+The compiler SHOULD restrict variadic arguments to types permitted by the C ABI.
+
+Tether-specific types MUST NOT be passed without an explicit ABI-compatible conversion.
+
+### **8.3 Variadic definitions**
+
+Exporting Tether variadic functions to C SHOULD be deferred unless a compelling ABI requirement exists.
+
+Supporting variadic calls is substantially simpler than defining and safely implementing variadic functions.
+
+### **8.4 Type safety**
+
+The compiler cannot generally prove that variadic arguments match a format string or the foreign function's expectations.
+
+Such calls MUST remain unsafe unless a specialized verified wrapper establishes the required contract.
+
+## **9. Callbacks and foreign function pointers**
+
+Tether MUST support C callbacks.
+
+Example:
+
+```
+extern "C" fn device_callback(
+    event: c_int,
+    context: *mut c_void,
+) {
+    // Handle event.
+}
+```
+
+### **9.1 Callback lifetime**
+
+The lifetime of a callback registration MUST be explicit.
+
+Unregistering a callback MUST establish that no invocation can still be executing or begin afterward, according to the foreign API's contract.
+
+A safe wrapper MUST prevent callback execution after the referenced Tether state has been destroyed.
+
+### **9.2 Callback context**
+
+Opaque context pointers may be used to associate callbacks with Tether state.
+
+Converting the pointer back into a Tether reference requires the appropriate lifetime, provenance, and aliasing guarantees.
+
+### **9.3 Reentrancy**
+
+Foreign code may invoke callbacks:
+
+- synchronously during registration,
+- asynchronously on another thread,
+- from an interrupt,
+- during shutdown,
+- recursively.
+
+Tether wrappers MUST declare and enforce their permitted callback execution contexts.
+
+### **9.4 Callback failure**
+
+A Tether callback MUST NOT propagate a Tether exception or panic across a C boundary.
+
+The callback must translate failure into an ABI-compatible return value, error code, or explicitly defined failure policy.
+
+## **10. Variants, layout, and ABI stability**
+
+### **10.1 Native types**
+
+Native Tether types may change representation between compiler versions unless their representation is explicitly stabilized.
+
+### **10.2 C-compatible types**
+
+Types declared with `#[repr(C)]` MUST follow the target C ABI.
+
+However, C layout compatibility alone does not guarantee semantic compatibility.
+
+For example, two structures may have identical layouts while assigning different meanings to their fields.
+
+### **10.3 ABI versioning**
+
+Public Tether libraries SHOULD define ABI versioning policies.
+
+The compiler SHOULD support:
+
+- exported symbol versioning where available,
+- explicit ABI version identifiers,
+- compatibility metadata,
+- ABI comparison reports.
+
+### **10.4 Layout introspection**
+
+The compiler SHOULD expose compile-time layout information:
+
+```
+const SIZE: usize = size_of::<DeviceInfo>();
+const ALIGN: usize = align_of::<DeviceInfo>();
+const OFFSET: usize = offset_of!(DeviceInfo, address);
+```
+
+These operations MUST produce target-correct values.
+
+## **11. C atomics and memory interoperability**
+
+C atomics require careful treatment because Tether defines its own memory model in TTH-008.
+
+### **11.1 Atomic representation**
+
+Tether MUST NOT assume that a Tether atomic type is automatically layout-compatible with a C `_Atomic(T)` object.
+
+Compatibility depends on the target C implementation and ABI.
+
+### **11.2 Atomic operations**
+
+When interoperating with C atomics, both languages must agree on:
+
+- atomic object representation,
+- alignment,
+- supported widths,
+- memory ordering,
+- object lifetime,
+- synchronization semantics.
+
+### **11.3 Mixed-language synchronization**
+
+A Tether atomic operation and a C atomic operation may participate in the same synchronization protocol only when their target-level semantics and object representation are compatible.
+
+The compiler MUST NOT invent synchronization guarantees that the C implementation does not provide.
+
+### **11.4 Non-atomic shared memory**
+
+Shared memory accessed by both C and Tether MUST obey the applicable data-race rules.
+
+A Tether safe wrapper cannot assume that foreign code respects exclusive borrowing merely because the Tether side has a mutable reference.
+
+The external concurrency contract must establish that assumption.
+
+## **12. Exception and panic interoperability**
+
+### **12.1 No implicit exception translation**
+
+C does not provide a universal exception mechanism.
+
+Tether MUST NOT silently translate a C error return into a Tether panic or vice versa.
+
+### **12.2 Unwinding**
+
+Unwinding across a C ABI boundary is forbidden by default.
+
+A target-specific extension MAY support compatible foreign unwinding mechanisms, but only with explicit ABI and runtime support.
+
+### **12.3 Tether panic**
+
+A Tether panic originating in an exported C callback MUST be contained before it crosses the C boundary.
+
+The boundary policy may:
+
+- abort,
+- invoke a registered panic handler,
+- convert the failure into an ABI-defined error value where safe.
+
+The selected behavior must be explicit.
+
+### **12.4 C termination**
+
+C functions such as `abort`, `exit`, and platform-specific termination functions have their own semantics.
+
+Tether MUST model their behavior according to their actual contracts rather than assuming normal Tether destruction occurs.
+
+## **13. C header generation**
+
+Tether SHOULD generate C headers for exported interfaces.
+
+Example generated header:
+
+```
+#ifndef TETHER_DEVICE_H
+#define TETHER_DEVICE_H
+
+#include <stdint.h>
+
+int32_t tether_add(int32_t left, int32_t right);
+
+#endif
+```
+
+### **13.1 Header correctness**
+
+Generated headers MUST reflect:
+
+- exported symbols,
+- calling conventions,
+- C-compatible types,
+- structure layouts,
+- alignment requirements,
+- function pointer signatures,
+- documented ownership contracts where representable.
+
+### **13.2 Unsupported types**
+
+The compiler MUST reject attempts to export types that cannot be represented faithfully in C.
+
+It MUST NOT generate misleading placeholder declarations.
+
+### **13.3 Header reproducibility**
+
+Header generation SHOULD be deterministic.
+
+Identical source, compiler configuration, target, and ABI settings SHOULD produce identical generated headers.
+
+### **13.4 Documentation generation**
+
+The compiler SHOULD include machine-readable annotations or comments describing:
+
+- pointer ownership,
+- nullable parameters,
+- buffer lengths,
+- callback lifetime,
+- error return conventions,
+- thread-safety assumptions.
+
+These annotations supplement the C type system, which cannot express all Tether contracts.
+
+## **14. Linking and build integration**
+
+Tether MUST interoperate with established C compilation and linking workflows.
+
+### **14.1 Object formats**
+
+The compiler SHOULD support the object formats used by its target platforms, including:
+
+- ELF,
+- PE/COFF,
+- Mach-O,
+- supported embedded object formats.
+
+### **14.2 Static and dynamic linking**
+
+Tether MUST support linking against:
+
+- C object files,
+- static C libraries,
+- dynamic C libraries where supported,
+- platform runtime libraries,
+- firmware-provided interfaces where applicable.
+
+### **14.3 Linker compatibility**
+
+Tether-generated symbols and relocations MUST follow the target platform's object format and ABI requirements.
+
+### **14.4 Build system integration**
+
+The standard toolchain SHOULD support:
+
+- importing C header declarations,
+- compiling mixed C/Tether projects,
+- linking C and Tether objects,
+- dependency tracking,
+- cross-compilation,
+- target-specific ABI configuration.
+
+C header import SHOULD be based on a compiler frontend or reliable declaration-processing mechanism, not fragile textual parsing.
+
+## **15. C interoperability safety model**
+
+C interoperability creates a trust boundary.
+
+Tether cannot automatically prove the correctness of arbitrary C code.
+
+Therefore, the language MUST distinguish between:
+
+1. ABI correctness.
+2. Memory safety of the Tether wrapper.
+3. Semantic correctness of the C implementation.
+4. Correctness of ownership and lifetime agreements.
+5. Correctness of concurrency agreements.
+
+These are separate properties.
+
+### **15.1 Safe wrappers**
+
+A safe wrapper around C code MUST establish all assumptions necessary for safe use.
+
+For example, wrapping a C function that writes into a buffer requires establishing:
+
+- destination capacity,
+- pointer validity,
+- permitted write range,
+- lifetime,
+- absence of conflicting access,
+- valid error behavior.
+
+### **15.2 Foreign code trust**
+
+Foreign code is outside the ordinary Tether compiler's static safety guarantees.
+
+A verified wrapper does not prove the foreign implementation correct unless its behavior is also verified or trusted under explicit assumptions.
+
+### **15.3 FFI contracts**
+
+Tether SHOULD support machine-readable FFI contracts describing:
+
+- pointer nullability,
+- pointer ownership,
+- buffer sizes,
+- buffer access modes,
+- callback behavior,
+- reentrancy,
+- thread-safety,
+- error conventions.
+
+These contracts should integrate with TTH-006 and TTH-010.
+
+## **16. LLVM lowering requirements**
+
+Tether owns FFI semantics. LLVM performs target-specific lowering.
+
+### **16.1 Calling convention**
+
+Tether MUST lower `extern "C"` declarations using the correct LLVM calling convention and target ABI information.
+
+### **16.2 Aggregate lowering**
+
+Structures and unions MUST be lowered according to the target ABI's classification and argument-passing rules.
+
+### **16.3 Variadic lowering**
+
+Variadic calls MUST use the appropriate LLVM representation and target-specific ABI rules.
+
+### **16.4 Attributes**
+
+LLVM attributes such as `nonnull`, `align`, `dereferenceable`, and `noalias` MUST only be emitted when justified by Tether's verified contracts.
+
+Incorrect attributes can introduce miscompilations or undefined behavior.
+
+### **16.5 Memory semantics**
+
+LLVM lowering MUST preserve the source-level memory and atomic semantics.
+
+Foreign calls MUST be treated as potentially effectful unless the compiler has a valid, explicit contract proving otherwise.
+
+### **16.6 Backend responsibility**
+
+LLVM is responsible for machine-level ABI lowering and code generation.
+
+Tether remains responsible for:
+
+- type compatibility,
+- ownership,
+- lifetimes,
+- safety contracts,
+- FFI effects,
+- panic containment,
+- source-level validation.
+
+## **17. Formal invariants**
+
+| ID                  | Invariant                       | Requirement                                                |
+| ------------------- | ------------------------------- | ---------------------------------------------------------- |
+| `TTH-FFI-C-INV-001` | ABI Compatibility               | C declarations follow the target C ABI                     |
+| `TTH-FFI-C-INV-002` | Layout Compatibility            | C-compatible aggregates have correct layout                |
+| `TTH-FFI-C-INV-003` | Type Compatibility              | Exported types are valid C representations                 |
+| `TTH-FFI-C-INV-004` | Ownership Explicitness          | Ownership transfers are defined                            |
+| `TTH-FFI-C-INV-005` | Lifetime Validity               | Foreign pointers cannot outlive valid storage              |
+| `TTH-FFI-C-INV-006` | Pointer Validity                | Pointer operations satisfy provenance and validity rules   |
+| `TTH-FFI-C-INV-007` | Nullability Safety              | Nullable foreign pointers are handled explicitly           |
+| `TTH-FFI-C-INV-008` | Callback Lifetime               | Callbacks cannot access destroyed Tether state             |
+| `TTH-FFI-C-INV-009` | Callback Context                | Callback execution obeys context restrictions              |
+| `TTH-FFI-C-INV-010` | Variadic ABI Correctness        | Variadic calls obey C promotion and ABI rules              |
+| `TTH-FFI-C-INV-011` | Atomic Compatibility            | Mixed-language atomics obey compatible memory semantics    |
+| `TTH-FFI-C-INV-012` | Panic Containment               | Unsupported unwinding cannot cross C boundaries            |
+| `TTH-FFI-C-INV-013` | Error Conversion                | Foreign failures are translated explicitly                 |
+| `TTH-FFI-C-INV-014` | Header Correctness              | Generated headers accurately represent exported APIs       |
+| `TTH-FFI-C-INV-015` | Symbol Correctness              | Exported symbols match their declared names                |
+| `TTH-FFI-C-INV-016` | Link Compatibility              | Generated objects are compatible with target linkers       |
+| `TTH-FFI-C-INV-017` | Safe Wrapper Soundness          | Safe wrappers preserve Tether safety                       |
+| `TTH-FFI-C-INV-018` | Backend Preservation            | LLVM lowering preserves FFI contracts                      |
+| `TTH-FFI-C-INV-019` | Foreign Assumption Transparency | Unverified foreign behavior remains an explicit assumption |
+
+## **18. Required testing**
+
+The compiler, runtime, and standard library MUST include tests covering:
+
+| Test ID         | Test area                           |
+| --------------- | ----------------------------------- |
+| `TTH-FFI-C-001` | C function imports                  |
+| `TTH-FFI-C-002` | C function exports                  |
+| `TTH-FFI-C-003` | Calling convention correctness      |
+| `TTH-FFI-C-004` | Primitive type compatibility        |
+| `TTH-FFI-C-005` | Fixed-width integer compatibility   |
+| `TTH-FFI-C-006` | Pointer-sized integer compatibility |
+| `TTH-FFI-C-007` | Boolean representation              |
+| `TTH-FFI-C-008` | Enumeration representation          |
+| `TTH-FFI-C-009` | Structure layout                    |
+| `TTH-FFI-C-010` | Structure padding                   |
+| `TTH-FFI-C-011` | Structure alignment                 |
+| `TTH-FFI-C-012` | Packed structures                   |
+| `TTH-FFI-C-013` | Union representation                |
+| `TTH-FFI-C-014` | Flexible array member handling      |
+| `TTH-FFI-C-015` | Function pointer compatibility      |
+| `TTH-FFI-C-016` | Symbol naming                       |
+| `TTH-FFI-C-017` | Symbol collision detection          |
+| `TTH-FFI-C-018` | Pointer ownership transfer          |
+| `TTH-FFI-C-019` | Null pointer handling               |
+| `TTH-FFI-C-020` | Pointer lifetime enforcement        |
+| `TTH-FFI-C-021` | C string conversion                 |
+| `TTH-FFI-C-022` | Embedded null handling              |
+| `TTH-FFI-C-023` | UTF-8 validation                    |
+| `TTH-FFI-C-024` | Buffer bounds                       |
+| `TTH-FFI-C-025` | Variadic argument promotions        |
+| `TTH-FFI-C-026` | Callback invocation                 |
+| `TTH-FFI-C-027` | Callback unregistration             |
+| `TTH-FFI-C-028` | Callback reentrancy                 |
+| `TTH-FFI-C-029` | Callback concurrency                |
+| `TTH-FFI-C-030` | Panic containment                   |
+| `TTH-FFI-C-031` | C atomic compatibility              |
+| `TTH-FFI-C-032` | Mixed-language synchronization      |
+| `TTH-FFI-C-033` | Header generation                   |
+| `TTH-FFI-C-034` | Header reproducibility              |
+| `TTH-FFI-C-035` | Static linking                      |
+| `TTH-FFI-C-036` | Dynamic linking                     |
+| `TTH-FFI-C-037` | Cross-compilation                   |
+| `TTH-FFI-C-038` | ELF ABI compatibility               |
+| `TTH-FFI-C-039` | PE/COFF ABI compatibility           |
+| `TTH-FFI-C-040` | Mach-O ABI compatibility            |
+| `TTH-FFI-C-041` | LLVM aggregate lowering             |
+| `TTH-FFI-C-042` | LLVM atomic lowering                |
+| `TTH-FFI-C-043` | LLVM FFI attribute correctness      |
+| `TTH-FFI-C-044` | Safe wrapper soundness              |
+| `TTH-FFI-C-045` | Foreign contract violations         |
+
+Testing SHOULD include differential ABI tests.
+
+For each supported target, compile equivalent declarations using both a C compiler and Tether, then compare:
+
+- `sizeof`,
+- `_Alignof` / alignment,
+- field offsets,
+- calling conventions,
+- symbol names,
+- aggregate argument passing,
+- return-value behavior.
+
+This is particularly important because a compiler can pass ordinary function-call tests while still misclassifying a particular aggregate under the platform ABI.
+
+## **19. Open design questions**
+
+These are deliberately left unresolved for your decisions.
+
+| ID               | Question                                                                                                                                               | Why it matters                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `TTH-011-OQ-001` | Should imported C functions always require an explicit `unsafe extern "C"` block, or should verified declarations be permitted in safe foreign blocks? | Determines how foreign trust boundaries are expressed                                    |
+| `TTH-011-OQ-002` | Should C headers be imported through Clang/LibTooling, a dedicated parser, or generated bindings?                                                      | Determines compatibility, implementation complexity, and compiler dependencies           |
+| `TTH-011-OQ-003` | Should Tether support C variadic function definitions, or only variadic calls?                                                                         | Determines ABI implementation complexity                                                 |
+| `TTH-011-OQ-004` | Should C-compatible layout be limited to `repr(C)`, or should additional layout modes be provided?                                                     | Affects ABI precision and hardware interfaces                                            |
+| `TTH-011-OQ-005` | Should flexible array members receive native language support or remain manually modeled?                                                              | Affects low-level data structure interoperability                                        |
+| `TTH-011-OQ-006` | Should C `_Atomic(T)` objects be directly interoperable with Tether atomic types?                                                                      | Affects mixed-language synchronization correctness                                       |
+| `TTH-011-OQ-007` | Should callbacks be allowed to execute in interrupt contexts when called by foreign code?                                                              | Affects callback safety and runtime constraints                                          |
+| `TTH-011-OQ-008` | Should C ABI panic behavior always abort, or may boundary-specific handlers convert failures?                                                          | Determines failure containment                                                           |
+| `TTH-011-OQ-009` | Should the compiler generate C headers automatically for every exported interface or require explicit export declarations?                             | Affects public API stability                                                             |
+| `TTH-011-OQ-010` | Should Tether support direct C `longjmp` interoperability?                                                                                             | `longjmp` can bypass ordinary Tether destruction and invalidate control-flow assumptions |
+| `TTH-011-OQ-011` | Should C++ interoperability be explicitly excluded from this specification and handled separately?                                                     | Prevents accidental expansion of the C ABI scope                                         |
+| `TTH-011-OQ-012` | Should ABI compatibility be checked against a target C compiler during compilation?                                                                    | Determines how aggressively target-specific ABI mismatches are detected                  |
+| `TTH-011-OQ-013` | Should generated C interfaces include machine-readable ownership and nullability annotations?                                                          | Improves interoperability contract checking                                              |
+| `TTH-011-OQ-014` | Should the compiler support a stable external ABI mode with compatibility guarantees across compiler releases?                                         | Important for long-lived OS and library interfaces                                       |
+| `TTH-011-OQ-015` | Should foreign declarations be allowed to specify verified effect contracts?                                                                           | Integrates C calls with TTH-007                                                          |
+
+## **20. Completion criteria**
+
+TTH-011 is ready for implementation planning when:
+
+- supported target C ABIs are identified,
+- primitive C types are specified,
+- aggregate layout rules are defined,
+- function and callback interoperability is defined,
+- pointer ownership and lifetime rules are finalized,
+- variadic behavior is specified,
+- atomic interoperability is defined,
+- panic and unwinding boundaries are finalized,
+- header generation is specified,
+- mixed-language linking is tested,
+- foreign assumptions integrate with TTH-006 and TTH-010.
+
+# **TTH-012: Rust Interoperability**
+
+
+
+Proposed specification
+
+Language interoperability
+
+
+
+**Specification ID:** `TTH-012`\
+**Title:** Rust Interoperability\
+**Status:** Proposed, awaiting design-question resolution\
+**Dependencies:** TTH-001 through TTH-011\
+**Primary concern:** Define how Tether programs consume Rust libraries, expose interfaces to Rust, exchange data and ownership, and coexist with Rust runtimes without compromising Tether's safety guarantees.
+
+## **1. Design objectives**
+
+Rust interoperability must support real systems-level integration, not just calling a few exported functions.
+
+Tether MUST:
+
+1. Support calling Rust functions through explicitly declared compatible ABIs.
+2. Support exporting Tether functions for Rust callers.
+3. Support interoperable data structures with defined layout and validity requirements.
+4. Define ownership transfer, borrowing, destruction, and allocator boundaries.
+5. Support callbacks in both directions.
+6. Define panic containment and unwinding boundaries.
+7. Support Rust libraries with and without the Rust standard library.
+8. Account for Rust runtime dependencies, allocation, threading, and initialization.
+9. Support mixed-language static and dynamic linking.
+10. Provide generated bindings and ABI compatibility validation.
+11. Preserve Tether's ownership, effect, lifetime, and concurrency guarantees.
+12. Make every assumption about Rust compiler versions and ABI compatibility explicit.
+
+**Fundamental distinction:** Rust interoperability is not the same as Rust ABI compatibility.
+
+Rust's native calling convention does not provide stability guarantees. Rust's default type representation also does not promise a stable external layout. By contrast, Rust supports explicit C-compatible representations and calling conventions for foreign interfaces.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org\&sz=32)
+
+The Rust Reference+2
+
+
+
+Tether therefore needs a defined interoperability contract rather than an assumption that matching source-level types or using the same backend makes independently compiled Rust and Tether code compatible.
+
+## **2. Interoperability model**
+
+Tether defines three conceptual interoperability modes.
+
+### **2.1 Stable FFI mode**
+
+Stable interface boundary
+
+The primary interoperability mode.
+
+Rust and Tether communicate through explicitly specified ABI-compatible interfaces, principally:
+
+- C-compatible calling conventions;
+- C-compatible data representations;
+- explicitly defined symbol names;
+- raw pointers and opaque handles;
+- explicit ownership-transfer functions;
+- explicit error and callback protocols.
+
+Example Rust declaration:
+
+```
+#[repr(C)]
+pub struct DeviceConfig {
+    pub identifier: u32,
+    pub flags: u32,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn device_initialize(
+    config: *const DeviceConfig,
+) -> i32 {
+    // Implementation
+    0
+}
+```
+
+Corresponding Tether declaration:
+
+```
+#[repr(C)]
+struct DeviceConfig {
+    identifier: u32,
+    flags: u32,
+}
+
+unsafe extern "C" {
+    fn device_initialize(
+        config: *const DeviceConfig,
+    ) -> i32;
+}
+```
+
+The actual Rust symbol-export attribute is toolchain- and edition-dependent. The example illustrates the ABI contract, not a mandatory Rust source spelling.
+
+Stable FFI mode MUST NOT depend on Rust compiler-private type layouts, internal symbol mangling, or undocumented runtime conventions.
+
+### **2.2 Native Rust ABI mode**
+
+This mode would permit direct interoperability with Rust-native calling conventions and representations.
+
+It is inherently sensitive to Rust compiler implementation and compatibility guarantees.
+
+The Rust Reference explicitly states that the native `"Rust"` ABI provides no stability guarantees.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org\&sz=32)
+
+The Rust Reference+1
+
+
+
+Consequently, any implementation of this mode MUST define its compatibility scope. It MUST NOT claim general cross-version or independently compiled compatibility.
+
+### **2.3 Opaque-library mode**
+
+A Rust library may expose an opaque interface where Tether does not inspect Rust internal representations.
+
+For example:
+
+```
+extern "C" {
+    fn engine_create() -> *mut Engine;
+    fn engine_execute(engine: *mut Engine) -> i32;
+    fn engine_destroy(engine: *mut Engine);
+}
+```
+
+Tether treats `Engine` as an opaque foreign object.
+
+Its internal representation, fields, allocator, and destruction implementation remain controlled by the Rust library.
+
+This mode is particularly useful when consuming complex Rust libraries whose internal types are unsuitable for a stable foreign ABI.
+
+## **3. ABI compatibility levels**
+
+Tether distinguishes three different forms of compatibility.
+
+| Level               | Compatibility                                                                             | Guarantee                                                |
+| ------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| ABI-compatible      | Calling convention and data representation agree                                          | Machine-level interface compatibility                    |
+| Semantic-compatible | Both sides interpret arguments, ownership, and results identically                        | Correct cross-language behavior under declared contracts |
+| Runtime-compatible  | Both sides can coexist with their allocators, runtimes, threading, and failure mechanisms | Valid integrated execution                               |
+
+An interface satisfying only the first level is not necessarily safe.
+
+For example, two functions may accept identical pointer-sized arguments while disagreeing about which side owns the referenced allocation.
+
+### **3.1 Stable ABI requirements**
+
+Stable FFI interfaces MUST explicitly specify:
+
+- calling convention;
+- argument and return types;
+- structure and union representations;
+- pointer validity and nullability;
+- ownership and lifetime;
+- error representation;
+- callback behavior;
+- concurrency guarantees;
+- panic and termination behavior.
+
+All three compatibility levels MUST be considered before a Rust interface can be exposed as a safe Tether API.
+
+### **3.2 Rust-native ABI limitations**
+
+The native Rust ABI MUST be treated as compiler-controlled.
+
+Tether MUST NOT assume compatibility between independently compiled Rust and Tether functions merely because:
+
+- both compilers use LLVM;
+- both programs target the same architecture;
+- both declarations have matching source-level types;
+- both compilers implement similar ownership systems.
+
+An implementation-specific native ABI mode, if supported, must identify its compiler, toolchain, target, and compatibility constraints.
+
+## **4. Rust type interoperability**
+
+Rust has several type representations that are not interchangeable with Tether's native representations.
+
+Tether MUST distinguish types that can cross a stable FFI boundary from types that must remain behind an opaque interface.
+
+### **4.1 Primitive types**
+
+The following types can participate in stable interoperability when their target representations match:
+
+| Rust type | Tether representation     |
+| --------- | ------------------------- |
+| `u8`      | `u8`                      |
+| `u16`     | `u16`                     |
+| `u32`     | `u32`                     |
+| `u64`     | `u64`                     |
+| `i8`      | `i8`                      |
+| `i16`     | `i16`                     |
+| `i32`     | `i32`                     |
+| `i64`     | `i64`                     |
+| `usize`   | Target-compatible `usize` |
+| `isize`   | Target-compatible `isize` |
+| `f32`     | `f32`                     |
+| `f64`     | `f64`                     |
+
+The pointer-sized integer types MUST be checked against the target data model.
+
+Matching names are insufficient if the underlying target representations differ.
+
+### **4.2 Boolean values**
+
+Rust `bool` has a restricted valid-value representation.
+
+Tether MUST NOT accept arbitrary foreign bytes as valid Boolean values without validation.
+
+For general-purpose interfaces, an explicitly represented integer Boolean is preferable:
+
+```
+#[repr(C)]
+pub struct DeviceOptions {
+    pub enabled: u8,
+}
+```
+
+The receiving side validates that the value belongs to the permitted domain.
+
+```
+fn decode_bool(value: u8) -> Result<bool, Error> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Error::InvalidBoolean),
+    }
+}
+```
+
+This prevents malformed foreign input from becoming an invalid native Boolean.
+
+### **4.3 Character values**
+
+Rust `char` represents a Unicode scalar value.
+
+It MUST NOT be confused with C's `char` or Tether's byte types.
+
+Interoperability MUST use an explicitly defined representation:
+
+- byte values for encoded text;
+- fixed-width integers for code points;
+- validated strings for text with a specified encoding.
+
+### **4.4 Enumerations**
+
+Rust enums have validity requirements that foreign integer values may not satisfy.
+
+For example:
+
+```
+#[repr(u32)]
+enum DeviceState {
+    Offline = 0,
+    Starting = 1,
+    Online = 2,
+}
+```
+
+This representation provides an explicit discriminant representation, but arbitrary foreign values still cannot automatically become valid instances of `DeviceState`.
+
+For interfaces that accept unknown or forward-compatible values, use an integer field and validate it before converting to a Rust enum.
+
+The language MUST reject unchecked construction of an enum from an invalid foreign discriminant.
+
+Rust's FFI guidance specifically distinguishes representation compatibility from the validity of enum discriminants.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org\&sz=32)
+
+The Rustonomicon+1
+
+
+
+## **5. Compound types and layout**
+
+### **5.1 C-compatible structures**
+
+Rust types declared with `#[repr(C)]` can provide structures compatible with the corresponding target C representation.
+
+Tether MUST validate the complete representation recursively.
+
+```
+#[repr(C)]
+pub struct MemoryRegion {
+    pub base: u64,
+    pub length: u64,
+    pub permissions: u32,
+}
+```
+
+A corresponding Tether structure:
+
+```
+#[repr(C)]
+struct MemoryRegion {
+    base: u64,
+    length: u64,
+    permissions: u32,
+}
+```
+
+Compatibility requires agreement on:
+
+- field offsets;
+- field alignment;
+- padding;
+- aggregate size;
+- aggregate alignment;
+- nested field representations.
+
+Applying C representation to an outer structure does not automatically make its nested Rust types C-compatible. Each field must independently satisfy the relevant representation requirements.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org\&sz=32)
+
+The Rust Reference+1
+
+
+
+### **5.2 Transparent structures**
+
+Rust's `#[repr(transparent)]` allows a qualifying structure or single-variant enum to have the representation and ABI of its underlying non-zero-sized field.
+
+Tether MAY support equivalent interoperability mappings when the exact constraints are validated.
+
+For example:
+
+```
+#[repr(transparent)]
+pub struct DeviceId(u32);
+```
+
+This may be represented using an ABI-compatible `u32`.
+
+The compiler MUST NOT assume arbitrary single-field structures have transparent representation.
+
+### **5.3 Packed structures**
+
+Rust and Tether may both represent packed structures.
+
+```
+#[repr(C, packed)]
+pub struct HardwareDescriptor {
+    pub identifier: u8,
+    pub address: u32,
+}
+```
+
+The compiler MUST preserve the declared layout.
+
+References to potentially unaligned fields MUST NOT be created as ordinary aligned references.
+
+Unaligned field access must use explicitly supported operations.
+
+### **5.4 Unions**
+
+C-compatible unions may cross the boundary.
+
+```
+#[repr(C)]
+pub union RegisterData {
+    pub integer: u32,
+    pub floating: f32,
+}
+```
+
+The active field is governed by an external protocol.
+
+Neither compiler can automatically establish which field foreign code most recently wrote.
+
+Reading a union member therefore requires an explicit validity argument and an unsafe boundary where necessary.
+
+### **5.5 Zero-sized types**
+
+Zero-sized Rust types MUST NOT automatically be treated as C-compatible empty structures.
+
+Tether must respect the representation contract of the specific foreign interface.
+
+Rust's representation rules permit zero-sized structures in cases where corresponding C or C++ declarations have different semantics.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org\&sz=32)
+
+The Rustonomicon+1
+
+
+
+## **6. Rust types that MUST NOT cross the stable ABI directly**
+
+The following types MUST NOT be exported or imported by value through the stable FFI mode unless a separate, explicitly specified ABI representation is established.
+
+| Rust type         | Reason                                                                            |
+| ----------------- | --------------------------------------------------------------------------------- |
+| `String`          | Rust-owned dynamic representation and allocation                                  |
+| `Vec<T>`          | Rust-managed allocation, capacity, and ownership                                  |
+| `Box<T>`          | Rust ownership and destruction semantics                                          |
+| `&T`, `&mut T`    | Borrowing and validity requirements                                               |
+| `str`             | Dynamically sized string representation                                           |
+| `[T]`             | Dynamically sized slice representation                                            |
+| Trait objects     | Rust-specific dynamic dispatch representation                                     |
+| Closures          | No stable layout guarantee                                                        |
+| `dyn Trait`       | Runtime representation and vtable are not stable FFI contracts                    |
+| `Future`          | Rust-specific future representation and polling contract                          |
+| `Result<T, E>`    | No general stable external representation                                         |
+| Generic types     | Concrete layout and instantiated interfaces require explicit handling             |
+| Generic functions | Rust monomorphization and native symbol details are not stable external contracts |
+| Tuples            | No general C-compatible tuple representation                                      |
+
+Rust documents that ordinary Rust layout can change between compilations, and that types such as closures, trait objects, tuples, and dynamically sized pointers have additional interoperability limitations.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org\&sz=32)
+
+The Rust Reference+2
+
+
+
+### **6.1 Opaque representation**
+
+An unsupported Rust type MAY still participate through an opaque handle.
+
+For example:
+
+```
+pub struct Database {
+    // Internal Rust representation.
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn database_create() -> *mut Database {
+    // Create and return an opaque object.
+    core::ptr::null_mut()
+}
+```
+
+The receiving Tether program treats the object as an opaque foreign resource.
+
+It MUST NOT inspect its internal representation.
+
+### **6.2 Generic interfaces**
+
+Generic Rust APIs MUST be wrapped in concrete ABI-compatible functions.
+
+For example:
+
+```
+pub fn calculate<T: Numeric>(value: T) -> T {
+    // Generic implementation.
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn calculate_u64(value: u64) -> u64 {
+    calculate(value)
+}
+```
+
+The foreign interface exposes a concrete ABI rather than Rust's generic abstraction.
+
+## **7. Function interoperability**
+
+### **7.1 Importing Rust functions**
+
+Tether imports Rust functions using an explicit ABI declaration.
+
+```
+unsafe extern "C" {
+    fn engine_initialize() -> i32;
+    fn engine_shutdown();
+}
+```
+
+Imported functions MUST be treated as foreign operations.
+
+Calling them is unsafe when correctness depends on assumptions that the Tether compiler cannot establish.
+
+An imported function MAY receive a safe wrapper if that wrapper establishes all required preconditions.
+
+### **7.2 Exporting Tether functions to Rust**
+
+Tether functions MAY be exported using an agreed ABI.
+
+```
+#[no_mangle]
+pub extern "C" fn tether_calculate(
+    value: u64,
+) -> u64 {
+    value * 2
+}
+```
+
+Rust callers declare the matching interface:
+
+```
+unsafe extern "C" {
+    fn tether_calculate(value: u64) -> u64;
+}
+```
+
+The declarations MUST agree on:
+
+- ABI;
+- argument representation;
+- return representation;
+- symbol name;
+- pointer and ownership contracts;
+- error semantics.
+
+### **7.3 Symbol naming**
+
+Symbol names MUST be explicitly defined for stable exported interfaces.
+
+Rust compiler-generated symbol mangling MUST NOT be treated as a stable external naming convention.
+
+Tether SHOULD support a symbol manifest that records exported and imported names.
+
+### **7.4 Function pointers**
+
+C-compatible function pointers MAY be exchanged when their signatures and calling conventions agree.
+
+```
+type ProgressCallback =
+    extern "C" fn(completed: u64, context: *mut c_void);
+```
+
+A function pointer using the native Rust ABI MUST NOT be substituted for an equivalent-looking C ABI function pointer.
+
+## **8. Ownership and lifetime interoperability**
+
+This is a central part of TTH-012.
+
+Rust and Tether may both implement ownership systems, but those systems do not automatically share a compiler-enforced ownership graph.
+
+### **8.1 Ownership models**
+
+Every resource exchanged between Rust and Tether MUST use one explicitly defined model.
+
+| Model                      | Contract                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------- |
+| Borrowed reference         | Receiver may access the resource only during its permitted lifetime             |
+| Mutable borrowed reference | Receiver obtains exclusive access for the permitted lifetime                    |
+| Ownership transfer         | Receiver assumes responsibility for destruction                                 |
+| Shared ownership           | Multiple parties access through a defined synchronization and lifetime protocol |
+| Opaque resource            | Resource remains controlled by its creating language                            |
+| Static resource            | Resource remains valid for an explicitly defined static lifetime                |
+
+### **8.2 Opaque handles**
+
+Opaque handles SHOULD be the primary mechanism for transferring long-lived Rust objects.
+
+Example Rust implementation:
+
+```
+pub struct Engine {
+    state: EngineState,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_create() -> *mut Engine {
+    Box::into_raw(Box::new(Engine {
+        state: EngineState::new(),
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_destroy(
+    engine: *mut Engine,
+) {
+    if !engine.is_null() {
+        unsafe {
+            drop(Box::from_raw(engine));
+        }
+    }
+}
+```
+
+The corresponding Tether API should treat the returned pointer as an opaque handle.
+
+It MUST NOT attempt to deallocate the object using Tether's allocator.
+
+### **8.3 Destruction ownership**
+
+The language that creates an owned object SHOULD remain responsible for destroying it.
+
+This rule prevents:
+
+- cross-allocator deallocation;
+- mismatched allocation layouts;
+- incompatible destructor execution;
+- double destruction;
+- destruction with the wrong runtime.
+
+A Rust-created `Box<T>` MUST NOT be reconstructed or freed by Tether merely because both sides use pointer-sized addresses.
+
+### **8.4 Borrowed data**
+
+Borrowed data may cross the boundary through raw pointers and explicit lengths.
+
+A safe wrapper MUST prove:
+
+- the memory remains alive;
+- the pointer has valid provenance;
+- the accessible range is correct;
+- the object is initialized;
+- mutation permissions are respected;
+- concurrent access is valid.
+
+The wrapper MUST NOT manufacture a Rust or Tether reference solely because the pointer is non-null.
+
+### **8.5 Lifetime annotations**
+
+Tether SHOULD support foreign lifetime contracts that identify whether a pointer:
+
+- is valid only for a function call;
+- remains valid until explicit release;
+- is owned by the caller;
+- is retained by the foreign library;
+- is valid until callback deregistration;
+- is valid for the lifetime of the process.
+
+These contracts integrate with TTH-004 and TTH-010.
+
+## **9. Allocation and allocator interoperability**
+
+Different language runtimes may use different allocators.
+
+Tether MUST NOT assume that memory allocated by Rust can be safely deallocated by Tether, or vice versa.
+
+### **9.1 Allocator ownership**
+
+Every allocation crossing the language boundary MUST identify its owning allocator.
+
+The allocation owner MUST define the corresponding deallocation operation.
+
+### **9.2 Rust-managed allocations**
+
+Rust-managed objects SHOULD be destroyed through Rust-exported functions.
+
+For example:
+
+```
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buffer_destroy(
+    buffer: *mut RustBuffer,
+);
+```
+
+Tether MUST NOT call its own `free` operation on a Rust-owned allocation unless a formally specified shared allocation protocol exists.
+
+### **9.3 Tether-managed allocations**
+
+Rust code may access Tether-managed memory through an explicit borrowing or ownership contract.
+
+When Tether retains ownership, Rust MUST NOT independently deallocate the allocation.
+
+### **9.4 Shared allocators**
+
+A shared allocator protocol MAY be defined for specialized integrations.
+
+Such a protocol MUST specify:
+
+- allocator implementation;
+- allocation alignment;
+- allocation size;
+- allocation domain;
+- deallocation ownership;
+- failure behavior;
+- thread-safety;
+- lifetime and reclamation rules.
+
+Merely using the same underlying operating-system heap is insufficient to establish allocator compatibility.
+
+## **10. String and slice interoperability**
+
+### **10.1 Rust strings**
+
+Rust `String` is an owned string type.
+
+It is not a stable foreign string representation.
+
+Tether SHOULD interact with Rust strings through:
+
+- byte pointers;
+- explicit lengths;
+- explicit encoding;
+- opaque owned-string handles;
+- explicit destruction functions.
+
+### **10.2 Borrowed string data**
+
+A Rust API may expose borrowed bytes:
+
+```
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_name(
+    engine: *const Engine,
+    output: *mut *const u8,
+    length: *mut usize,
+) -> i32 {
+    // Return borrowed byte range.
+    0
+}
+```
+
+The interface MUST specify how long the returned bytes remain valid.
+
+A pointer and length do not independently establish UTF-8 validity.
+
+### **10.3 UTF-8 conversion**
+
+Rust `str` represents valid UTF-8.
+
+Tether MUST validate incoming byte sequences before treating them as UTF-8 text.
+
+A Rust API receiving a byte buffer MUST NOT assume that arbitrary foreign bytes form valid UTF-8.
+
+### **10.4 Owned strings**
+
+Ownership transfer for strings SHOULD use an explicit foreign string handle with a matching destruction function.
+
+A Tether `String` and Rust `String` MUST NOT be directly reinterpreted as one another.
+
+## **11. Trait and interface interoperability**
+
+Rust traits have no general stable foreign representation.
+
+Tether MUST NOT attempt to exchange arbitrary Rust trait objects directly through the stable ABI.
+
+### **11.1 Function-table interface**
+
+Rust traits MAY be represented using an explicit C-compatible function table.
+
+Example:
+
+```
+#[repr(C)]
+pub struct DeviceInterface {
+    pub context: *mut c_void,
+    pub initialize: Option<
+        extern "C" fn(*mut c_void) -> i32
+    >,
+    pub shutdown: Option<
+        extern "C" fn(*mut c_void)
+    >,
+}
+```
+
+This provides an explicitly represented interface.
+
+The function table MUST define:
+
+- field order;
+- optional function semantics;
+- version compatibility;
+- context pointer ownership;
+- callback lifetime;
+- thread-safety;
+- destruction behavior.
+
+### **11.2 Interface versioning**
+
+Function tables SHOULD include an explicit ABI version and structure size.
+
+For example:
+
+```
+#[repr(C)]
+pub struct PluginInterface {
+    pub abi_version: u32,
+    pub structure_size: usize,
+    pub context: *mut c_void,
+    pub execute: Option<
+        extern "C" fn(*mut c_void, u64) -> i32
+    >,
+}
+```
+
+This permits compatibility checks when interfaces evolve.
+
+Unknown trailing fields MUST NOT be accessed by older implementations.
+
+### **11.3 Dynamic dispatch**
+
+Dynamic dispatch MAY be provided through function tables.
+
+The compiler MUST NOT assume a Rust trait object's internal vtable is compatible with a Tether interface table.
+
+## **12. Callbacks and reentrancy**
+
+Rust and Tether MUST support callbacks in both directions.
+
+### **12.1 Callback registration**
+
+A callback registration operation MUST define:
+
+- callback calling convention;
+- callback parameters;
+- context-pointer validity;
+- ownership of callback state;
+- permitted execution contexts;
+- concurrency behavior;
+- unregistration semantics.
+
+### **12.2 Callback lifetime**
+
+Unregistering a callback MUST establish whether outstanding callback invocations have completed.
+
+Destroying callback state while foreign code can still invoke the callback is forbidden by the safe interface contract.
+
+### **12.3 Reentrancy**
+
+The implementation MUST account for synchronous and asynchronous callbacks.
+
+A callback MAY be invoked:
+
+- during registration;
+- during an ordinary function call;
+- from another thread;
+- recursively;
+- during shutdown;
+- from a platform execution context.
+
+Tether MUST NOT assume callbacks are always invoked on the thread that registered them.
+
+### **12.4 Panic containment**
+
+A panic originating in Rust callback code MUST NOT cross into Tether unless the boundary explicitly permits compatible unwinding.
+
+A Tether panic originating in a callback invoked by Rust MUST likewise be contained according to the boundary contract.
+
+## **13. Panic and unwinding interoperability**
+
+TTH-009 defines Tether panic and termination semantics.
+
+TTH-012 defines their interaction with Rust.
+
+### **13.1 Default boundary behavior**
+
+Stable FFI calls MUST NOT permit uncontrolled unwinding across the boundary.
+
+The default contract is:
+
+- Rust panics are contained within Rust;
+- Tether panics are contained within Tether;
+- errors are converted into explicit return values or status codes;
+- unsupported unwinding terminates according to the configured failure policy.
+
+Rust documents that non-unwinding ABI boundaries cannot be treated as general exception-propagation boundaries. A Rust panic crossing such a boundary causes a safe abort, while foreign exceptions entering Rust across an incompatible boundary are undefined behavior.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org\&sz=32)
+
+The Rustonomicon+1
+
+
+
+### **13.2 Explicit unwind ABI**
+
+Rust provides ABI variants such as `C-unwind` for interfaces that explicitly permit unwinding.
+
+Tether MAY support compatible unwind interfaces as a separate capability.
+
+Support MUST require:
+
+- an explicitly selected ABI;
+- compatible runtime support;
+- compatible unwind implementation;
+- defined cleanup semantics;
+- defined panic classification;
+- valid behavior across every intervening frame.
+
+The compiler MUST NOT infer unwind compatibility from matching ABI names alone.
+
+### **13.3 Panic conversion**
+
+Rust wrappers SHOULD translate recoverable errors into explicit status codes or tagged error structures.
+
+Where supported by the Rust panic strategy, a wrapper MAY contain unwinding panics and translate them into a boundary-local failure result.
+
+However, aborting panic configurations cannot be treated as recoverable through such a wrapper.
+
+### **13.4 Double panic**
+
+If panic handling itself panics, the behavior MUST follow TTH-009's double-panic policy.
+
+The boundary MUST NOT permit recursive cross-language unwinding.
+
+## **14. Rust runtime interoperability**
+
+Rust libraries may rely on runtime facilities beyond the ABI.
+
+Tether MUST account for these dependencies before linking a Rust library into a system component.
+
+### **14.1&#x20;**`core`
+
+Rust's `core` library provides foundational language facilities without requiring the Rust standard library.
+
+It includes facilities such as:
+
+- fundamental types;
+- `Option`;
+- `Result`;
+- core traits;
+- low-level memory operations.
+
+A Rust `no_std` crate does not automatically require the full Rust standard library.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org\&sz=32)
+
+Rust+1
+
+
+
+### **14.2&#x20;**`alloc`
+
+Rust's `alloc` library provides allocation-dependent facilities.
+
+Integrating an `alloc`-using Rust component requires a compatible allocation configuration.
+
+Tether MUST establish:
+
+- allocator ownership;
+- allocation failure policy;
+- alignment support;
+- deallocation behavior;
+- concurrency requirements.
+
+### **14.3&#x20;**`std`
+
+A Rust library using `std` may depend on:
+
+- operating-system services;
+- thread support;
+- synchronization primitives;
+- environment facilities;
+- file and network I/O;
+- process services;
+- panic and allocation behavior.
+
+The Tether runtime integration MUST explicitly establish whether these services exist.
+
+A library MUST NOT be declared compatible with a kernel or freestanding environment merely because its public functions use the C ABI.
+
+### **14.4&#x20;**`no_std`**&#x20;binaries and panic handling**
+
+Rust `no_std` environments may require an explicit panic handler and startup implementation because the ordinary standard-library startup and default panic handling are absent.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org\&sz=32)
+
+Rust+1
+
+
+
+Tether MUST provide a defined integration mechanism for such Rust components.
+
+### **14.5 Runtime initialization**
+
+Rust libraries that require initialization MUST expose a defined initialization protocol.
+
+Tether MUST NOT assume that:
+
+- static initialization has already occurred;
+- TLS is available;
+- thread-local destructors can run;
+- the Rust allocator has been initialized;
+- panic handling is configured;
+- runtime services are available during boot.
+
+Initialization and shutdown requirements MUST be represented in the integration contract.
+
+## **15. Concurrency and thread-safety interoperability**
+
+Rust's `Send` and `Sync` traits describe important thread-safety properties within Rust.
+
+They do not automatically create equivalent guarantees in Tether.
+
+### **15.1&#x20;**`Send`
+
+A Rust type implementing `Send` may be transferred between Rust execution contexts under its trait contract.
+
+Tether MUST NOT infer that arbitrary foreign pointers are safe to transfer between threads.
+
+A Rust API crossing into Tether SHOULD explicitly document whether a resource may be moved between execution contexts.
+
+### **15.2&#x20;**`Sync`
+
+A Rust type implementing `Sync` permits shared references to be used across threads under Rust's rules.
+
+This does not eliminate Tether's need to validate:
+
+- pointer lifetime;
+- foreign mutation;
+- synchronization protocol;
+- object destruction;
+- memory ordering.
+
+### **15.3 Synchronization**
+
+Shared memory accessed by Rust and Tether MUST obey a compatible synchronization protocol.
+
+The protocol MUST define:
+
+- atomic representation;
+- memory ordering;
+- ownership transitions;
+- lock ownership;
+- blocking behavior;
+- reclamation;
+- thread-affinity restrictions.
+
+### **15.4 Rust atomics**
+
+Rust atomic objects MUST NOT automatically be assumed layout-compatible with Tether atomic objects.
+
+Cross-language atomic interoperability requires an explicitly validated representation and compatible memory semantics.
+
+### **15.5 Task and thread integration**
+
+Rust and Tether execution contexts MAY coexist.
+
+However, the integration must define:
+
+- who creates threads;
+- who owns thread stacks;
+- who initializes thread-local state;
+- whether Rust threads may call Tether;
+- whether Tether threads may enter Rust;
+- how task termination is handled;
+- how panic and cancellation interact.
+
+## **16. Asynchronous Rust interoperability**
+
+Rust asynchronous execution introduces additional state, pinning, polling, and cancellation semantics.
+
+Tether MUST NOT treat an arbitrary Rust future as an ordinary ABI-compatible structure.
+
+### **16.1 Futures**
+
+A Rust `Future` MUST NOT cross the stable ABI directly.
+
+Its implementation representation is compiler- and type-dependent.
+
+### **16.2 Explicit task interface**
+
+Asynchronous Rust functionality MAY be exposed through an opaque task interface.
+
+Conceptual API:
+
+```
+extern "C" {
+    fn rust_task_create() -> *mut RustTask;
+
+    fn rust_task_poll(
+        task: *mut RustTask,
+        result: *mut TaskResult,
+    ) -> i32;
+
+    fn rust_task_cancel(
+        task: *mut RustTask,
+    ) -> i32;
+
+    fn rust_task_destroy(
+        task: *mut RustTask,
+    );
+}
+```
+
+This interface is illustrative.
+
+It MUST define:
+
+- task ownership;
+- poll exclusivity;
+- wakeup notification;
+- executor integration;
+- cancellation;
+- destruction;
+- execution-context compatibility;
+- synchronization.
+
+### **16.3 Pinning**
+
+Rust's pinning model must be respected by any wrapper that stores or moves an asynchronous task.
+
+Tether MUST NOT move a Rust future after its contract requires pinning.
+
+### **16.4 Executor integration**
+
+The language integration MUST NOT assume Rust and Tether share an executor.
+
+A bridge SHOULD use explicit wakeup and polling interfaces rather than depending on private executor internals.
+
+### **16.5 Cancellation**
+
+Cancellation MUST obey TTH-008 and TTH-009.
+
+Dropping or cancelling a task MUST NOT silently bypass foreign cleanup, invalidate active references, or destroy state while callbacks remain possible.
+
+## **17. Linking and build integration**
+
+Tether MUST support mixed Rust and Tether projects through established object and library formats.
+
+### **17.1 Library forms**
+
+Rust libraries MAY be consumed through supported static or dynamic linking formats.
+
+The integration MUST define the target's requirements for:
+
+- object format;
+- symbol visibility;
+- relocations;
+- calling convention;
+- runtime dependencies;
+- library initialization;
+- allocator configuration.
+
+### **17.2 Cargo integration**
+
+Tether SHOULD support consuming Rust projects built using Cargo.
+
+This does not require Tether to adopt Cargo as its own package manager.
+
+The build integration SHOULD consume explicit metadata describing:
+
+- crate name;
+- crate version;
+- target triple;
+- enabled features;
+- library artifacts;
+- linker dependencies;
+- native dependencies;
+- runtime requirements;
+- panic strategy;
+- exported symbols.
+
+### **17.3 Toolchain compatibility manifest**
+
+A Rust dependency SHOULD provide a machine-readable compatibility manifest.
+
+Example:
+
+```
+[package]
+name = "device-engine"
+version = "1.0.0"
+
+[rust]
+edition = "2024"
+abi = "C"
+target = "x86_64-unknown-linux-gnu"
+panic = "abort"
+
+[interface]
+abi_version = 1
+header = "device_engine.h"
+
+[runtime]
+requires_std = false
+requires_alloc = true
+requires_tls = false
+```
+
+This is a proposed manifest structure, not an established Rust metadata format.
+
+The compiler SHOULD validate manifest requirements against the active Tether target and execution profile.
+
+### **17.4 Cross-language LTO**
+
+Cross-language link-time optimization MAY be supported where the Rust and Tether toolchains use compatible intermediate representations and toolchain versions.
+
+It MUST remain an optional optimization.
+
+Correctness and ABI compatibility MUST NOT depend on LTO being enabled.
+
+## **18. Binding generation and API discovery**
+
+Tether SHOULD provide tooling for generating Rust bindings from Tether interfaces and consuming Rust interfaces.
+
+### **18.1 Rust bindings from Tether**
+
+Tether SHOULD generate Rust declarations for exported functions and structures.
+
+Generated bindings MUST include:
+
+- exact ABI;
+- symbol names;
+- primitive representations;
+- aggregate layouts;
+- nullable pointer contracts;
+- ownership documentation;
+- error conventions;
+- callback definitions.
+
+Example generated Rust declaration:
+
+```
+#[repr(C)]
+pub struct TetherBuffer {
+    pub data: *mut u8,
+    pub length: usize,
+}
+
+unsafe extern "C" {
+    pub fn tether_buffer_destroy(
+        buffer: *mut TetherBuffer,
+    );
+}
+```
+
+### **18.2 Tether bindings from Rust**
+
+Rust interfaces MAY be exposed to Tether through:
+
+- generated C headers;
+- explicit FFI declarations;
+- machine-readable interface manifests;
+- generated binding metadata.
+
+Tether MUST NOT rely on parsing arbitrary Rust source as the sole authoritative method of discovering ABI contracts.
+
+Rust macros, conditional compilation, generic APIs, and compiler-generated constructs make source-level inspection insufficient as a complete ABI description.
+
+### **18.3 Binding validation**
+
+Generated bindings MUST be validated against the actual compiled Rust artifacts.
+
+Validation SHOULD include:
+
+- symbol existence;
+- layout compatibility;
+- calling convention compatibility;
+- argument and return compatibility;
+- target compatibility;
+- contract consistency.
+
+### **18.4 ABI reports**
+
+The toolchain SHOULD generate an ABI report that identifies:
+
+- exported symbols;
+- imported symbols;
+- compatible and incompatible types;
+- runtime dependencies;
+- unresolved ownership contracts;
+- required compiler versions;
+- unsupported features.
+
+## **19. Security and trust boundaries**
+
+Rust interoperability does not automatically inherit Rust's memory-safety guarantees.
+
+An interface may be implemented in Rust and still expose unsafe contracts to Tether.
+
+Tether MUST treat Rust code as foreign code unless its specific guarantees have been established.
+
+### **19.1 Unsafe Rust**
+
+An unsafe Rust implementation may violate assumptions required by a Tether safe wrapper.
+
+The wrapper MUST account for its external safety assumptions.
+
+### **19.2 Safe Rust APIs**
+
+A Rust function being callable from safe Rust code does not prove it is safe to expose through arbitrary foreign pointers.
+
+Its Rust-side safety contract may depend on borrowing, aliasing, or lifetime restrictions that are no longer enforced by the Tether caller.
+
+### **19.3 Dependency trust**
+
+A Rust library's dependency graph SHOULD be included in the integration's trust analysis.
+
+Relevant components include:
+
+- library implementation;
+- transitive dependencies;
+- procedural macros affecting generated code;
+- native libraries;
+- runtime libraries;
+- allocator;
+- compiler and linker.
+
+### **19.4 Supply-chain metadata**
+
+The build system SHOULD record dependency versions and artifact identities.
+
+This is particularly important for privileged components, kernel code, firmware, and trusted runtime libraries.
+
+## **20. LLVM lowering requirements**
+
+Tether owns the language-level interoperability contract.
+
+LLVM handles target-specific lowering.
+
+### **20.1 Calling conventions**
+
+Tether MUST lower stable FFI declarations using the correct target ABI.
+
+It MUST NOT silently substitute the native Tether calling convention.
+
+### **20.2 Aggregate representation**
+
+Aggregate arguments and return values MUST use the correct target ABI classification.
+
+Matching field layouts do not necessarily establish matching calling conventions.
+
+### **20.3 Pointer validity**
+
+LLVM IR pointer types do not eliminate Tether's source-level provenance and lifetime requirements.
+
+The frontend MUST retain and enforce those requirements.
+
+### **20.4 Optimization**
+
+LLVM optimization MUST preserve:
+
+- ownership transitions;
+- required destruction;
+- callback behavior;
+- foreign memory effects;
+- atomic semantics;
+- ABI compatibility;
+- panic containment.
+
+### **20.5 Attributes**
+
+LLVM attributes such as `nonnull`, `noalias`, `dereferenceable`, `align`, and memory-effect attributes MUST only be emitted when justified by verified interface contracts.
+
+Incorrect assumptions at an FFI boundary can produce invalid optimizations.
+
+### **20.6 No competing backend**
+
+Tether MUST NOT implement a separate Rust ABI optimizer or attempt to reproduce Rust compiler internals.
+
+It should implement explicit frontend validation and lower compatible interfaces through LLVM.
+
+## **21. Formal invariants**
+
+| ID                 | Invariant                  | Requirement                                                            |
+| ------------------ | -------------------------- | ---------------------------------------------------------------------- |
+| `TTH-RUST-INV-001` | ABI Explicitness           | Every cross-language call uses an explicitly specified ABI             |
+| `TTH-RUST-INV-002` | ABI Compatibility          | Both sides agree on machine-level calling conventions                  |
+| `TTH-RUST-INV-003` | Layout Validity            | Exchanged structures satisfy representation requirements               |
+| `TTH-RUST-INV-004` | Type Validity              | Foreign values satisfy the receiving language's validity rules         |
+| `TTH-RUST-INV-005` | Rust ABI Isolation         | Native Rust ABI assumptions are never presented as stable guarantees   |
+| `TTH-RUST-INV-006` | Ownership Explicitness     | Every transferred resource has a defined ownership model               |
+| `TTH-RUST-INV-007` | Allocator Isolation        | Allocations are released through compatible allocator operations       |
+| `TTH-RUST-INV-008` | Lifetime Preservation      | Foreign references cannot outlive their resources                      |
+| `TTH-RUST-INV-009` | Destruction Correctness    | Owned resources are destroyed exactly once                             |
+| `TTH-RUST-INV-010` | Opaque Type Integrity      | Foreign opaque objects are not accessed through unsupported layouts    |
+| `TTH-RUST-INV-011` | Callback Lifetime          | Callbacks cannot access destroyed state                                |
+| `TTH-RUST-INV-012` | Callback Context           | Callback execution obeys context restrictions                          |
+| `TTH-RUST-INV-013` | Panic Containment          | Unsupported unwinding cannot cross language boundaries                 |
+| `TTH-RUST-INV-014` | Error Preservation         | Foreign failures are converted without silent loss                     |
+| `TTH-RUST-INV-015` | Runtime Compatibility      | Required runtime services are established before use                   |
+| `TTH-RUST-INV-016` | Concurrency Compatibility  | Shared resources obey a valid synchronization protocol                 |
+| `TTH-RUST-INV-017` | Async Ownership            | Foreign asynchronous tasks preserve ownership and pinning requirements |
+| `TTH-RUST-INV-018` | Binding Correctness        | Generated bindings correspond to compiled interfaces                   |
+| `TTH-RUST-INV-019` | Toolchain Accountability   | Required toolchain and target assumptions are recorded                 |
+| `TTH-RUST-INV-020` | Backend Preservation       | LLVM lowering preserves all interface contracts                        |
+| `TTH-RUST-INV-021` | Foreign Trust Transparency | Unverified Rust implementation behavior remains an explicit assumption |
+
+## **22. Required testing**
+
+The compiler, runtime, and binding tools MUST include tests covering:
+
+| Test ID        | Test area                                              |
+| -------------- | ------------------------------------------------------ |
+| `TTH-RUST-001` | Rust function imports                                  |
+| `TTH-RUST-002` | Tether function exports to Rust                        |
+| `TTH-RUST-003` | Native Rust ABI rejection or compatibility enforcement |
+| `TTH-RUST-004` | C ABI function compatibility                           |
+| `TTH-RUST-005` | Primitive type compatibility                           |
+| `TTH-RUST-006` | Pointer-sized integer compatibility                    |
+| `TTH-RUST-007` | Boolean validity                                       |
+| `TTH-RUST-008` | Character representation                               |
+| `TTH-RUST-009` | Enum discriminant validation                           |
+| `TTH-RUST-010` | `repr(C)` structure compatibility                      |
+| `TTH-RUST-011` | Nested structure layout                                |
+| `TTH-RUST-012` | `repr(transparent)` compatibility                      |
+| `TTH-RUST-013` | Packed structure access                                |
+| `TTH-RUST-014` | Union access validity                                  |
+| `TTH-RUST-015` | Zero-sized type handling                               |
+| `TTH-RUST-016` | Unsupported type rejection                             |
+| `TTH-RUST-017` | Generic API wrapper generation                         |
+| `TTH-RUST-018` | Symbol naming                                          |
+| `TTH-RUST-019` | Function pointer compatibility                         |
+| `TTH-RUST-020` | Opaque handle ownership                                |
+| `TTH-RUST-021` | Ownership transfer                                     |
+| `TTH-RUST-022` | Borrowed pointer lifetime                              |
+| `TTH-RUST-023` | Cross-allocator rejection                              |
+| `TTH-RUST-024` | Correct foreign destruction                            |
+| `TTH-RUST-025` | String conversion                                      |
+| `TTH-RUST-026` | UTF-8 validation                                       |
+| `TTH-RUST-027` | Slice length validation                                |
+| `TTH-RUST-028` | Function-table interoperability                        |
+| `TTH-RUST-029` | Interface version negotiation                          |
+| `TTH-RUST-030` | Callback registration                                  |
+| `TTH-RUST-031` | Callback unregistration                                |
+| `TTH-RUST-032` | Callback reentrancy                                    |
+| `TTH-RUST-033` | Callback concurrency                                   |
+| `TTH-RUST-034` | Rust panic containment                                 |
+| `TTH-RUST-035` | Tether panic containment                               |
+| `TTH-RUST-036` | Explicit unwind ABI                                    |
+| `TTH-RUST-037` | Double-panic behavior                                  |
+| `TTH-RUST-038` | `core`-only Rust integration                           |
+| `TTH-RUST-039` | `alloc` integration                                    |
+| `TTH-RUST-040` | Rust `std` runtime integration                         |
+| `TTH-RUST-041` | Allocator compatibility                                |
+| `TTH-RUST-042` | Thread initialization                                  |
+| `TTH-RUST-043` | TLS compatibility                                      |
+| `TTH-RUST-044` | Rust atomic interoperability                           |
+| `TTH-RUST-045` | Mixed-language synchronization                         |
+| `TTH-RUST-046` | Rust future opaque-handle integration                  |
+| `TTH-RUST-047` | Async cancellation                                     |
+| `TTH-RUST-048` | Pinning preservation                                   |
+| `TTH-RUST-049` | Cargo dependency integration                           |
+| `TTH-RUST-050` | Static and dynamic linking                             |
+| `TTH-RUST-051` | Cross-compilation                                      |
+| `TTH-RUST-052` | Generated Rust bindings                                |
+| `TTH-RUST-053` | Generated Tether bindings                              |
+| `TTH-RUST-054` | ABI report correctness                                 |
+| `TTH-RUST-055` | LLVM ABI lowering                                      |
+| `TTH-RUST-056` | LLVM attribute correctness                             |
+| `TTH-RUST-057` | Optimization-level equivalence                         |
+| `TTH-RUST-058` | Foreign unsafe implementation testing                  |
+| `TTH-RUST-059` | Runtime dependency validation                          |
+| `TTH-RUST-060` | Toolchain compatibility enforcement                    |
+
+Differential tests SHOULD compile the same stable interface with Rust and Tether and compare:
+
+- structure sizes;
+- alignments;
+- field offsets;
+- function-call behavior;
+- argument passing;
+- return-value passing;
+- symbol names;
+- callback behavior.
+
+Testing MUST cover both directions: Rust calling Tether and Tether calling Rust.
+
+## **23. Open design questions**
+
+These remain yours to resolve.
+
+| ID               | Question                                                                                                                                             | Why it matters                                                          |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `TTH-012-OQ-001` | Should Tether support only the stable C ABI for Rust interoperability, or provide a restricted Rust-native ABI mode?                                 | Determines how closely Tether can integrate with native Rust interfaces |
+| `TTH-012-OQ-002` | Should native Rust ABI compatibility be supported only for exactly pinned compiler/toolchain configurations?                                         | Determines the compatibility and versioning burden                      |
+| `TTH-012-OQ-003` | Should Tether directly import Rust metadata, or require generated FFI manifests and bindings?                                                        | Determines interface discovery and validation architecture              |
+| `TTH-012-OQ-004` | Should Rust generic functions be exposed exclusively through concrete wrappers, or should Tether support controlled cross-language monomorphization? | Determines generic interoperability complexity                          |
+| `TTH-012-OQ-005` | Should `repr(transparent)` receive first-class cross-language ABI support?                                                                           | Enables interoperable newtypes without exposing native layout           |
+| `TTH-012-OQ-006` | Should Tether support a standardized opaque Rust object and destructor interface?                                                                    | Simplifies long-lived resource ownership                                |
+| `TTH-012-OQ-007` | Should Rust and Tether be allowed to share a global allocator?                                                                                       | Affects allocation overhead, kernel integration, and ownership          |
+| `TTH-012-OQ-008` | Should Rust `std` integration be supported in kernel and freestanding profiles?                                                                      | Determines runtime complexity and environmental assumptions             |
+| `TTH-012-OQ-009` | Should Rust panic handling always be contained at the boundary, or should explicit cross-language unwinding be supported?                            | Affects cleanup, runtime compatibility, and failure semantics           |
+| `TTH-012-OQ-010` | Should C-compatible function tables be the standardized bridge for Rust traits?                                                                      | Defines dynamic dispatch interoperability                               |
+| `TTH-012-OQ-011` | Should async interoperability include a standardized task/executor bridge?                                                                           | Affects async runtime integration                                       |
+| `TTH-012-OQ-012` | Should Rust `Send` and `Sync` properties be imported through machine-readable contracts?                                                             | Could reduce manual concurrency annotations                             |
+| `TTH-012-OQ-013` | Should Rust libraries be permitted to access Tether-managed memory directly, or only through explicit borrowing interfaces?                          | Defines cross-language memory authority                                 |
+| `TTH-012-OQ-014` | Should Cargo be integrated directly into Tether's build system or remain an external build dependency?                                               | Affects dependency management and reproducibility                       |
+| `TTH-012-OQ-015` | Should cross-language LTO be supported as a first-class build mode?                                                                                  | Affects optimization opportunities and toolchain coupling               |
+| `TTH-012-OQ-016` | Should generated bindings be treated as source code, compiler metadata, or both?                                                                     | Determines auditability and reproducibility                             |
+| `TTH-012-OQ-017` | Should Tether support Rust procedural macros or compiler plugins as part of interoperability?                                                        | Expands the trusted build and code-generation boundary                  |
+| `TTH-012-OQ-018` | Should Rust dependencies be subject to the same unsafe-operation accounting and verification requirements as native Tether dependencies?             | Determines the TCB and security model                                   |
+
+## **24. Completion criteria**
+
+TTH-012 is ready for implementation planning when:
+
+- supported Rust interoperability modes are finalized;
+- ABI compatibility guarantees are explicit;
+- supported Rust type representations are enumerated;
+- unsupported native Rust layouts are rejected;
+- ownership and allocator boundaries are established;
+- callback and function-table contracts are defined;
+- panic and unwinding integration is specified;
+- Rust runtime profiles are defined;
+- concurrency and asynchronous integration rules are complete;
+- binding-generation architecture is established;
+- build and toolchain compatibility requirements are specified;
+- all foreign assumptions are represented in the verification model.
+
+**Architectural consequence:** Tether can achieve substantial Rust interoperability without implementing Rust's entire type system or depending on Rust's internal compiler ABI. A deliberately designed FFI boundary provides a much smaller compatibility and verification problem.
+
+
+# TTH-013: Modules, Packages, Crates, and Compilation Units
+
+**Specification ID:** `TTH-013`  
+**Title:** Modules, Packages, Crates, and Compilation Units  
+**Status:** Proposed, awaiting design-question resolution  
+**Dependencies:** TTH-001 through TTH-012  
+**Primary concern:** Define how Tether organizes source code, establishes namespaces and visibility boundaries, manages dependencies, and transforms projects into independently compiled and linked artifacts.
+
+---
+
+## 1. Design objectives
+
+Tether requires a project and compilation architecture capable of supporting:
+
+- small freestanding programs;
+- operating-system kernels;
+- embedded firmware;
+- reusable systems libraries;
+- large multi-package software projects;
+- mixed-language Rust, C, and Tether projects;
+- independently compiled libraries;
+- cross-compilation;
+- incremental development;
+- reproducible production builds;
+- formal verification and auditable dependency boundaries.
+
+The architecture MUST distinguish source organization from dependency management and compiler execution.
+
+A module hierarchy, package dependency graph, and compiler compilation graph are related, but they are not interchangeable.
+
+Tether MUST provide:
+
+1. Explicit module declarations and deterministic module resolution.
+2. Strict and predictable visibility rules.
+3. Explicit import and re-export behavior.
+4. A formal distinction between modules, packages, crates, and compilation units.
+5. Multiple compilation targets within a package.
+6. Explicit dependency declarations and dependency resolution.
+7. Reproducible dependency and build metadata.
+8. Workspace support for coordinated multi-package projects.
+9. Deterministic conditional compilation.
+10. Incremental compilation with correct dependency invalidation.
+11. Explicit interfaces for separately compiled libraries.
+12. Integration with LLVM without creating a competing optimization pipeline.
+13. Compatibility with the FFI rules in TTH-011 and TTH-012.
+14. A build model suitable for freestanding and privileged software.
+
+**Fundamental principle:** Source organization, dependency organization, and compilation organization MUST have distinct semantics and independently verifiable rules.
+
+## 2. Terminology
+
+The following terms have distinct meanings.
+
+| Term | Definition |
+|---|---|
+| Module | A source-level namespace and organization boundary |
+| Package | A distributable and versioned collection of source code, metadata, and build configuration |
+| Crate | A compiler-level source unit with a defined root and namespace boundary |
+| Compilation unit | A specific compilation instance of a crate under a particular target and configuration |
+| Workspace | A coordinated collection of packages |
+| Target | A buildable output declared by a package |
+| Artifact | An output produced by compilation or linking |
+| Dependency | A declared relationship between packages or compilation targets |
+| Interface metadata | Compiler-generated information describing an independently consumable crate interface |
+| Build configuration | The explicit collection of options determining how a compilation unit is built |
+
+### 2.1 Module
+
+A module organizes declarations into a namespace.
+
+Modules determine:
+
+- hierarchical naming;
+- item visibility;
+- import scopes;
+- source organization;
+- local declaration boundaries.
+
+A module does not automatically create an independently linked binary or library.
+
+### 2.2 Package
+
+A package is the unit of distribution and dependency management.
+
+A package has a manifest identifying its name, version, targets, dependencies, and relevant build configuration.
+
+A package MAY contain multiple crates.
+
+### 2.3 Crate
+
+A crate is the primary language-level compilation boundary.
+
+A crate has:
+
+- one root source file;
+- one module hierarchy;
+- one crate-level namespace boundary;
+- a set of declared external dependencies;
+- a defined compilation target and configuration.
+
+A library crate and a binary crate are distinct crate instances, even when they originate from the same package.
+
+### 2.4 Compilation unit
+
+A compilation unit is a particular build instance of a crate.
+
+Its identity depends on relevant build inputs, including:
+
+- crate source;
+- dependency interfaces;
+- compiler version;
+- target triple;
+- target features;
+- conditional compilation configuration;
+- enabled package features;
+- compilation profile;
+- relevant compiler options.
+
+The same crate may produce multiple compilation units for different architectures, profiles, or feature configurations.
+
+### 2.5 Artifact
+
+An artifact is a concrete build output.
+
+Possible artifact classes include:
+
+- LLVM IR;
+- object files;
+- static libraries;
+- shared libraries;
+- executables;
+- generated interface metadata;
+- generated bindings;
+- debug information;
+- verification reports.
+
+The exact artifact taxonomy remains subject to the build-system design.
+
+---
+
+## 3. Architectural hierarchy
+
+The proposed project organization is:
+
+```text
+Workspace
+│
+├── Package A
+│   ├── Manifest
+│   ├── Library target
+│   │   └── Crate A
+│   │       ├── Root module
+│   │       ├── Child modules
+│   │       └── Nested modules
+│   │
+│   ├── Binary target
+│   │   └── Crate B
+│   │
+│   └── Dependencies
+│
+├── Package B
+│   ├── Manifest
+│   └── Library target
+│       └── Crate C
+│
+└── Package C
+    ├── Manifest
+    └── Binary target
+        └── Crate D
+```
+
+The compilation system derives a dependency graph from these declarations.
+
+```text
+Source modules
+      │
+      ▼
+Module hierarchy
+      │
+      ▼
+Crate
+      │
+      ▼
+Compilation unit
+      │
+      ▼
+LLVM IR
+      │
+      ▼
+LLVM optimization and code generation
+      │
+      ▼
+Object artifacts
+      │
+      ▼
+Linking
+      │
+      ▼
+Final artifact
+```
+
+Tether MUST preserve the distinction between the source-level module graph and the crate-level dependency graph.
+
+Modules inside a crate may reference one another according to name-resolution and type-system rules. They do not necessarily need to compile in a simple topological order.
+
+Crate dependencies, by contrast, participate in compilation and linking dependency resolution.
+
+---
+
+## 4. Source file and module organization
+
+### 4.1 Crate root
+
+Every crate MUST have an explicitly identified root source file.
+
+The root establishes:
+
+- the crate's root module;
+- top-level declarations;
+- child module declarations;
+- crate-wide attributes;
+- crate-level imports;
+- crate-level visibility.
+
+Example:
+
+```rust
+// src/lib.tth
+
+pub mod memory;
+pub mod allocator;
+pub mod scheduler;
+
+mod internal;
+mod initialization;
+```
+
+The root module is not interchangeable with the package manifest or workspace root.
+
+### 4.2 Module declarations
+
+A module is declared explicitly.
+
+```rust
+pub mod memory;
+```
+
+This declares a child module named `memory` and associates it with a source module according to the module-resolution rules.
+
+An inline module MAY be declared directly:
+
+```rust
+pub mod memory {
+    pub struct Region {
+        base: usize,
+        length: usize,
+    }
+}
+```
+
+Both forms MUST have identical module semantics.
+
+Their difference is source organization, not visibility or ownership.
+
+### 4.3 Nested modules
+
+Modules MAY contain nested modules.
+
+```rust
+pub mod memory {
+    pub mod virtual_memory {
+        pub fn map_page() {
+            // Implementation
+        }
+    }
+}
+```
+
+The resulting path is:
+
+```rust
+crate::memory::virtual_memory::map_page
+```
+
+A module's descendants belong to the same crate unless explicitly declared as an external dependency through a separate language mechanism.
+
+### 4.4 Module file mapping
+
+The module resolver MUST provide deterministic rules for mapping module declarations to source files.
+
+A proposed conventional layout is:
+
+```text
+src/
+├── lib.tth
+├── memory.tth
+├── allocator.tth
+└── scheduler/
+    ├── mod.tth
+    ├── task.tth
+    └── queue.tth
+```
+
+The exact mapping between declarations and file paths MUST be unambiguous.
+
+Two different files MUST NOT silently resolve to the same module identity.
+
+The compiler MUST report ambiguity rather than selecting a source file based on filesystem enumeration order.
+
+### 4.5 Explicit file paths
+
+A module MAY require a nonstandard file location.
+
+Whether Tether permits explicit path attributes, such as a Rust-style `#[path = "..."]`, is a separate design question.
+
+Any supported path mechanism MUST validate:
+
+- the resolved path;
+- package-root restrictions;
+- duplicate module identities;
+- path traversal;
+- symlink behavior;
+- reproducibility.
+
+### 4.6 File inclusion
+
+Textual inclusion and semantic module declaration MUST be treated as different operations.
+
+A textual inclusion mechanism, if supported, MUST NOT silently create a new module or independent compilation boundary.
+
+Its effects on source maps, diagnostics, macro expansion, and module identity MUST be defined.
+
+---
+
+## 5. Module namespaces and name resolution
+
+### 5.1 Namespaces
+
+Tether MUST define how declarations occupy namespaces.
+
+Candidate namespace categories include:
+
+- type namespace;
+- value namespace;
+- module namespace;
+- macro namespace;
+- attribute namespace.
+
+The language MUST specify whether these namespaces are separate or unified, and how collisions are detected.
+
+### 5.2 Fully qualified names
+
+Every declared item MUST have a deterministically resolvable canonical path.
+
+Example:
+
+```rust
+crate::memory::Region
+crate::scheduler::Task
+crate::allocator::allocate
+```
+
+A canonical path identifies the declaration independently of local import aliases.
+
+### 5.3 Relative paths
+
+The proposed path vocabulary includes:
+
+| Prefix | Meaning |
+|---|---|
+| `crate::` | Current crate root |
+| `self::` | Current module |
+| `super::` | Parent module |
+| Unqualified path | Resolved through the applicable local scope rules |
+
+The precise lookup precedence and treatment of shadowing MUST be specified.
+
+### 5.4 Name resolution
+
+Name resolution MUST be deterministic.
+
+The compiler MUST NOT depend on:
+
+- source-file enumeration order;
+- directory listing order;
+- nondeterministic dependency discovery;
+- linker symbol ordering;
+- host environment variables not declared as build inputs.
+
+Unresolved names, ambiguous paths, and conflicting imports MUST produce compiler diagnostics.
+
+### 5.5 Circular references
+
+The existence of cyclic references between declarations MUST NOT automatically imply a circular compilation dependency.
+
+For example, two modules may refer to types declared in one another.
+
+The compiler MUST distinguish:
+
+1. declaration dependencies;
+2. type dependencies;
+3. value dependencies;
+4. initialization dependencies;
+5. external crate dependencies.
+
+Whether specific kinds of cycles are legal depends on the relevant language semantics.
+
+### 5.6 Declaration order
+
+Tether MUST define whether declaration order affects name visibility or item availability.
+
+The language MUST NOT permit behavior that changes unpredictably based on source-file compilation order.
+
+---
+
+## 6. Imports and re-exports
+
+### 6.1 Explicit imports
+
+Items MAY be brought into scope using explicit imports.
+
+```rust
+use crate::memory::Region;
+use crate::scheduler::Task;
+```
+
+Imports introduce names into the applicable namespace.
+
+They MUST NOT create ownership transfers or modify the imported declaration.
+
+### 6.2 Renamed imports
+
+Aliases MAY be used to avoid naming conflicts.
+
+```rust
+use crate::memory::Region as MemoryRegion;
+```
+
+The alias affects local name resolution only.
+
+It does not create a new type or declaration.
+
+### 6.3 Grouped imports
+
+Grouped import syntax MAY be supported.
+
+```rust
+use crate::memory::{
+    Region,
+    Mapping,
+    Permissions,
+};
+```
+
+Grouped imports MUST have the same semantics as equivalent individual declarations.
+
+### 6.4 Glob imports
+
+Whether Tether supports wildcard imports such as:
+
+```rust
+use crate::memory::*;
+```
+
+remains open.
+
+If supported, the compiler MUST define:
+
+- imported namespaces;
+- visibility requirements;
+- collision behavior;
+- interaction with future declarations;
+- ambiguity diagnostics.
+
+### 6.5 Re-exports
+
+A module MAY expose an item from another module through re-exporting.
+
+```rust
+pub use crate::memory::Region;
+```
+
+Re-exports MUST preserve the identity and type of the original declaration.
+
+They MUST NOT create a second independent definition.
+
+### 6.6 Import visibility
+
+An import's visibility MUST be distinct from the visibility of the declaration itself.
+
+Importing a private item MUST NOT make it publicly accessible.
+
+Re-exporting an item MUST be subject to the item's original visibility and the visibility rules of the re-exporting module.
+
+### 6.7 Import cycles
+
+The compiler MUST define how cyclic import relationships are resolved.
+
+An import cycle MUST NOT produce ambiguous name resolution or depend on arbitrary module visitation order.
+
+---
+
+## 7. Visibility and encapsulation
+
+Tether MUST provide explicit declaration visibility.
+
+The visibility system integrates with TTH-001, TTH-003, TTH-004, and TTH-010.
+
+### 7.1 Private visibility
+
+Private declarations are inaccessible outside their permitted module scope.
+
+Proposed syntax:
+
+```rust
+struct InternalNode {
+    value: u64,
+}
+
+fn internal_operation() {
+}
+```
+
+Private visibility MUST be enforced by the compiler, not merely by generated symbol visibility.
+
+### 7.2 Public visibility
+
+Public declarations form part of the module's externally accessible interface.
+
+```rust
+pub struct MemoryRegion {
+    pub base: usize,
+    pub length: usize,
+}
+```
+
+Public visibility does not automatically make every nested type or field public.
+
+The compiler MUST validate accessibility throughout public signatures.
+
+### 7.3 Crate-level visibility
+
+A declaration MAY be accessible throughout its defining crate without becoming part of the external interface.
+
+Candidate syntax:
+
+```rust
+pub(crate) struct InternalAllocator;
+```
+
+Its exact semantics MUST be defined relative to the crate boundary, not the package boundary.
+
+### 7.4 Parent-module visibility
+
+A restricted visibility mechanism MAY allow declarations to be visible to parent modules or a specified ancestor module.
+
+Candidate syntax:
+
+```rust
+pub(super) fn helper();
+```
+
+The complete set of supported restricted visibility forms remains open.
+
+### 7.5 Field visibility
+
+Struct fields and enum-related declarations MUST have independently specified visibility rules.
+
+Publicly exposing a structure MUST NOT automatically expose every field.
+
+### 7.6 Visibility validation
+
+The compiler MUST reject:
+
+- inaccessible imports;
+- illegal re-exports;
+- public signatures containing inaccessible types;
+- invalid restricted visibility paths;
+- declarations that leak private implementation details through unsupported mechanisms.
+
+### 7.7 Visibility is not a security boundary
+
+Language visibility controls source-level access.
+
+It MUST NOT be treated as:
+
+- a memory protection boundary;
+- a privilege boundary;
+- an isolation mechanism;
+- a substitute for capability enforcement.
+
+Security-sensitive access restrictions remain governed by TTH-005, TTH-007, and TTH-010.
+
+---
+
+## 8. Crate organization
+
+### 8.1 Crate root requirements
+
+A crate MUST have:
+
+- a unique crate identity within its compilation environment;
+- a root source file;
+- a defined crate kind;
+- an explicit compilation configuration;
+- declared dependencies;
+- a target specification.
+
+### 8.2 Proposed crate kinds
+
+The following crate kinds are candidates:
+
+| Crate kind | Purpose |
+|---|---|
+| Library | Reusable compiled implementation and interface |
+| Binary | Executable program |
+| Test | Test harness or test compilation unit |
+| Example | Standalone example program |
+| Benchmark | Benchmark executable |
+| Integration test | External-facing test of a library interface |
+| Procedural macro | Compile-time code-generation component |
+| Compiler plugin | Compiler extension, if supported |
+| Build tool | Build-time executable |
+
+The exact target taxonomy and whether all these are first-class crate kinds remain open.
+
+### 8.3 Multiple crates in one package
+
+A package MAY contain multiple crate roots.
+
+For example:
+
+```text
+kernel/
+├── Tether.toml
+├── src/
+│   └── lib.tth
+├── bin/
+│   └── boot.tth
+└── tests/
+    └── memory_test.tth
+```
+
+A library crate and executable crate may share package-level dependencies but have different compilation-unit identities.
+
+### 8.4 Crate identity
+
+Crate identity MUST NOT be determined solely by source directory name.
+
+It SHOULD account for explicit crate metadata and relevant compilation configuration.
+
+The compiler MUST distinguish two instances of the same crate compiled for different targets or incompatible configurations.
+
+### 8.5 Crate boundaries
+
+A crate boundary establishes:
+
+- an independent module root;
+- crate-level visibility;
+- a compilation boundary;
+- an interface boundary for dependent crates;
+- a dependency relationship with other crates.
+
+The exact interaction between crate identity and package features MUST be defined.
+
+---
+
+## 9. Package structure and manifest
+
+### 9.1 Package manifest
+
+Every package MUST have a machine-readable manifest.
+
+The manifest identifies the package and declares its build-relevant metadata.
+
+A package manifest SHOULD describe:
+
+- package name;
+- package version;
+- language edition;
+- source roots;
+- target declarations;
+- dependencies;
+- feature declarations;
+- target requirements;
+- relevant build configuration;
+- licensing and distribution metadata.
+
+The exact manifest filename, syntax, and schema remain open.
+
+### 9.2 Illustrative manifest
+
+The following is a proposed example, not a finalized manifest specification.
+
+```toml
+[package]
+name = "kernel-memory"
+version = "1.0.0"
+edition = "1"
+
+[lib]
+path = "src/lib.tth"
+
+[[bin]]
+name = "memory-test"
+path = "src/bin/memory_test.tth"
+
+[dependencies]
+kernel-core = "1.0"
+
+[features]
+default = []
+debug-validation = []
+
+[target.x86_64-unknown-none]
+required-features = []
+```
+
+Manifest configuration MUST be explicit and validated.
+
+### 9.3 Package identity
+
+A package identity SHOULD include:
+
+- canonical package name;
+- version;
+- source identity;
+- integrity information;
+- relevant package metadata.
+
+Two packages with identical display names but different identities MUST NOT be silently treated as the same dependency.
+
+### 9.4 Package versioning
+
+The package system MUST define version compatibility rules.
+
+This includes:
+
+- exact versions;
+- version ranges;
+- prerelease versions;
+- development versions;
+- incompatible updates;
+- dependency replacement;
+- source overrides.
+
+The package system MUST make the resolved dependency graph inspectable.
+
+### 9.5 Package contents
+
+The package format MUST define which files participate in a package.
+
+It MUST distinguish:
+
+- source files;
+- manifests;
+- lockfiles;
+- generated source;
+- build scripts;
+- build tools;
+- documentation;
+- tests;
+- excluded files;
+- cached artifacts.
+
+The compiler MUST NOT silently compile arbitrary files discovered inside a package directory.
+
+---
+
+## 10. Dependency management
+
+### 10.1 Dependency declaration
+
+Dependencies MUST be declared explicitly.
+
+A dependency relationship MUST identify the package and the constraints under which it may be selected.
+
+The compiler MUST NOT silently discover and link arbitrary host-installed libraries.
+
+### 10.2 Dependency graph
+
+The package manager MUST construct a dependency graph from declared requirements.
+
+Each dependency edge SHOULD retain:
+
+- requested package identity;
+- selected package identity;
+- selected version;
+- source location;
+- integrity information;
+- applicable feature configuration;
+- target restrictions.
+
+### 10.3 Dependency cycles
+
+The dependency resolver MUST detect dependency cycles.
+
+Whether cyclic package dependencies are prohibited universally or permitted under constrained compilation rules remains open.
+
+A cycle MUST NOT cause nondeterministic build order or ambiguous interface resolution.
+
+### 10.4 Dependency versions
+
+The resolver MUST make version selection deterministic for a fixed set of inputs.
+
+The same declared dependency requirements and lockfile MUST NOT silently resolve to different package versions.
+
+### 10.5 Lockfiles
+
+The package system SHOULD support a lockfile that records exact resolved dependencies.
+
+The lockfile SHOULD record:
+
+- package identity;
+- exact version;
+- source identity;
+- artifact or source integrity hash;
+- dependency relationships;
+- relevant feature selections;
+- target-dependent resolution where applicable.
+
+### 10.6 Dependency updates
+
+Updating dependencies MUST be an explicit operation.
+
+Ordinary production builds MUST NOT silently update dependency versions.
+
+### 10.7 Dependency overrides
+
+The package system MAY support dependency replacement for:
+
+- local development;
+- testing;
+- vendor integration;
+- security patches;
+- platform-specific implementations.
+
+Overrides MUST be visible in build metadata.
+
+### 10.8 Dependency classes
+
+The package system SHOULD distinguish dependency classes.
+
+Candidate classes include:
+
+- normal dependencies;
+- development-only dependencies;
+- build-time dependencies;
+- compiler-extension dependencies;
+- optional dependencies;
+- platform-specific dependencies;
+- runtime-provided dependencies.
+
+Their exact semantics and names remain open.
+
+---
+
+## 11. Workspaces
+
+### 11.1 Workspace definition
+
+A workspace is a coordinated collection of packages.
+
+A workspace MAY contain:
+
+- a kernel;
+- architecture-specific libraries;
+- memory-management packages;
+- device drivers;
+- runtime components;
+- testing packages;
+- user-space libraries;
+- tools.
+
+### 11.2 Workspace manifest
+
+A workspace manifest SHOULD identify member packages and shared configuration.
+
+Example:
+
+```toml
+[workspace]
+members = [
+    "kernel",
+    "memory",
+    "scheduler",
+    "drivers",
+    "runtime",
+]
+
+[workspace.dependencies]
+kernel-core = { path = "kernel" }
+```
+
+The exact syntax is provisional.
+
+### 11.3 Shared dependency management
+
+Workspace packages MAY share dependency declarations and lockfile resolution.
+
+The workspace MUST preserve each package's independent identity and visibility boundary.
+
+### 11.4 Workspace-wide builds
+
+The build system SHOULD support:
+
+- building all workspace targets;
+- building a selected package;
+- building a selected crate;
+- building a selected target;
+- testing one package;
+- testing the workspace;
+- generating workspace-wide dependency reports.
+
+### 11.5 Workspace boundaries
+
+A workspace MUST NOT automatically merge package namespaces.
+
+Two packages in the same workspace remain separate package and crate identities.
+
+Workspace membership MUST NOT grant access to private declarations.
+
+---
+
+## 12. Conditional compilation and configuration
+
+### 12.1 Purpose
+
+Conditional compilation permits source code to vary based on explicit build configuration.
+
+Tether MUST distinguish compile-time configuration from runtime branching.
+
+### 12.2 Configuration inputs
+
+Potential configuration dimensions include:
+
+- target architecture;
+- target operating system;
+- target ABI;
+- pointer width;
+- endianness;
+- available target features;
+- compilation profile;
+- explicitly enabled package features;
+- compiler configuration;
+- freestanding or hosted execution profile.
+
+### 12.3 Conditional declarations
+
+Rust-style conditional attributes are a candidate syntax.
+
+```rust
+#[cfg(target_arch = "x86_64")]
+pub mod x86_64;
+
+#[cfg(target_arch = "aarch64")]
+pub mod aarch64;
+```
+
+The compiler MUST determine configuration before compiling the affected declarations.
+
+Disabled declarations MUST NOT produce active module declarations, imports, or symbols.
+
+### 12.4 Feature configuration
+
+Features MAY control optional package capabilities.
+
+```rust
+#[cfg(feature = "debug-validation")]
+mod validation;
+```
+
+The package manager MUST define how features propagate through dependencies.
+
+Feature selection MUST be explicit in the compilation configuration.
+
+### 12.5 Configuration determinism
+
+A compilation MUST record every configuration value that affects its output.
+
+Configuration MUST NOT depend on undeclared environmental state.
+
+### 12.6 Invalid configurations
+
+The compiler MUST provide diagnostics for:
+
+- mutually incompatible configurations;
+- missing required features;
+- unavailable target capabilities;
+- unsupported architecture combinations;
+- unresolved conditional module paths.
+
+### 12.7 Configuration explosion
+
+The build system SHOULD provide tooling to identify the number of distinct compilation configurations generated by feature and target combinations.
+
+The design MUST account for the possibility that combinatorial feature selection causes excessive compilation-unit counts.
+
+---
+
+## 13. Interface metadata and separate compilation
+
+### 13.1 Crate interface
+
+A separately compiled crate MUST expose sufficient metadata for dependent crates to type-check and compile against its public interface.
+
+The interface MUST describe all information necessary for correct use.
+
+Candidate contents include:
+
+- public declarations;
+- type representations;
+- generic constraints;
+- function signatures;
+- effect declarations;
+- ownership and lifetime contracts;
+- visibility;
+- attributes affecting ABI or code generation;
+- required target capabilities;
+- relevant verification metadata.
+
+### 13.2 Interface metadata artifact
+
+Tether SHOULD produce an interface metadata artifact for each library compilation unit.
+
+A provisional artifact name is **TMI (Tether Module Interface)**.
+
+TMI is compiler metadata, not LLVM IR and not a replacement for the source-level type system.
+
+Its format MUST be versioned.
+
+### 13.3 Interface validation
+
+The compiler MUST validate TMI before using it as a dependency interface.
+
+Validation SHOULD cover:
+
+- format version;
+- crate identity;
+- target compatibility;
+- compiler compatibility;
+- interface integrity;
+- dependency references;
+- required language features;
+- ABI requirements.
+
+### 13.4 Interface and implementation separation
+
+A dependent crate SHOULD be able to compile against a valid crate interface without requiring access to every private implementation source file.
+
+The build system MUST distinguish interface dependencies from implementation and linking dependencies.
+
+### 13.5 Interface stability
+
+Changes to private implementation details SHOULD NOT invalidate dependent crates when those changes do not affect their required interface or generated code.
+
+Changes to public declarations MUST invalidate any compilation results that depend on the changed interface.
+
+### 13.6 Generic declarations
+
+Generic functions and types may require implementation information during downstream compilation.
+
+The compiler MUST define whether generic bodies are:
+
+- embedded in interface metadata;
+- made available through source or intermediate representation;
+- compiled through explicit specializations;
+- handled through another mechanism.
+
+The selected mechanism MUST preserve type checking and correct code generation.
+
+### 13.7 Interface verification
+
+Where a crate exposes formal contracts or proof metadata under TTH-006, the interface artifact SHOULD include the relevant verification obligations and assumptions.
+
+A dependent crate MUST NOT treat an interface's claimed proof status as trustworthy without satisfying the applicable verification rules.
+
+---
+
+## 14. Compilation model
+
+### 14.1 Compilation inputs
+
+A compilation unit is determined by a complete set of declared inputs.
+
+These include:
+
+- root source;
+- reachable module sources;
+- package metadata;
+- dependency interfaces;
+- target specification;
+- compiler configuration;
+- language edition;
+- enabled features;
+- relevant compiler options;
+- generated source and metadata;
+- applicable build-time outputs.
+
+Undeclared inputs MUST NOT influence a reproducible compilation.
+
+### 14.2 Compilation stages
+
+The proposed pipeline is:
+
+1. Manifest and target resolution.
+2. Dependency resolution.
+3. Conditional compilation configuration.
+4. Module discovery.
+5. Lexical and syntactic analysis.
+6. Name resolution.
+7. Type checking.
+8. Ownership, borrowing, and lifetime checking.
+9. Effect and execution-context checking.
+10. Safety and verification analysis.
+11. Typed frontend representation generation.
+12. LLVM IR lowering.
+13. LLVM IR verification.
+14. LLVM optimization.
+15. Machine-code generation.
+16. Object artifact production.
+17. Linking.
+
+The exact internal representation stages are implementation details except where they affect language guarantees or separate-compilation contracts.
+
+### 14.3 Compilation order
+
+The build system MUST derive compilation order from explicit dependency relationships.
+
+It MUST NOT use filesystem enumeration or source discovery order as a dependency-resolution mechanism.
+
+### 14.4 Module compilation
+
+Modules belong to a crate's semantic compilation context.
+
+The compiler MAY internally parse, analyze, cache, or lower modules separately.
+
+However, internal module processing MUST preserve the crate's language semantics.
+
+### 14.5 Crate compilation
+
+A crate compilation MUST produce results associated with its precise target and configuration.
+
+The compiler MUST NOT reuse incompatible compilation outputs across:
+
+- target triples;
+- ABI settings;
+- feature selections;
+- compiler versions;
+- relevant safety configurations;
+- incompatible dependency interfaces.
+
+### 14.6 Linking
+
+The linker combines compatible object and library artifacts.
+
+The linker MUST receive sufficient metadata to detect incompatible artifacts where supported.
+
+Tether's source-level safety guarantees MUST NOT depend solely on linker success.
+
+---
+
+## 15. Incremental compilation
+
+### 15.1 Objective
+
+Incremental compilation SHOULD avoid repeating work that is unaffected by a source or dependency change.
+
+It MUST NOT compromise correctness.
+
+### 15.2 Dependency tracking
+
+The compiler SHOULD track dependencies between:
+
+- source files;
+- modules;
+- declarations;
+- public interfaces;
+- private implementation bodies;
+- generated files;
+- crate interfaces;
+- LLVM IR artifacts;
+- object files;
+- final linked artifacts.
+
+### 15.3 Change invalidation
+
+A source change MUST invalidate all compilation results that depend semantically or operationally on the changed input.
+
+It SHOULD avoid invalidating unrelated compilation results.
+
+### 15.4 Public interface changes
+
+A public interface change MUST invalidate dependent results that consume the changed interface.
+
+Private implementation changes SHOULD NOT invalidate external dependents unless the implementation is embedded, inlined, specialized, or otherwise consumed during downstream compilation.
+
+### 15.5 Content-addressed compilation
+
+The build system MAY use content-addressed compilation artifacts.
+
+An artifact key MUST account for all relevant inputs.
+
+A cache hit MUST NOT be accepted when the artifact's compilation assumptions differ from those of the current build.
+
+### 15.6 Compiler cache integrity
+
+Cached artifacts MUST be validated against their metadata.
+
+Corrupted, incomplete, incompatible, or untrusted cache entries MUST be rejected.
+
+### 15.7 Parallel compilation
+
+Independent compilation work MAY execute concurrently.
+
+Parallel compilation MUST preserve deterministic diagnostics and final artifact semantics.
+
+Race-free build execution is mandatory.
+
+### 15.8 Incremental correctness
+
+An incremental build MUST be semantically equivalent to a clean build with the same effective inputs.
+
+The compiler MUST support differential testing between clean and incremental builds.
+
+---
+
+## 16. Build scripts and compile-time code generation
+
+### 16.1 General model
+
+Packages may require generated source or metadata before ordinary compilation.
+
+Potential sources include:
+
+- interface generators;
+- hardware-description tools;
+- linker-script generators;
+- binding generators;
+- resource embedding;
+- code-generation tools;
+- procedural macros;
+- custom build scripts.
+
+These mechanisms can execute code during compilation and therefore introduce additional trust and reproducibility concerns.
+
+### 16.2 Generated files
+
+Generated source MUST have explicit provenance.
+
+The build system MUST track:
+
+- generator identity;
+- generator version;
+- input files;
+- configuration;
+- output files;
+- relevant environment;
+- generated artifact hashes.
+
+Generated files MUST NOT silently overwrite ordinary handwritten source.
+
+### 16.3 Build-time execution
+
+Any build-time executable MUST have an explicitly defined execution environment and dependency set.
+
+Build-time execution MUST NOT implicitly inherit unrestricted access to the host environment.
+
+The exact sandboxing and capability model remains open.
+
+### 16.4 Procedural macros
+
+Procedural macros, if supported, MUST be treated as compile-time code execution rather than ordinary declarative syntax.
+
+Their expansion behavior, trust boundary, determinism, dependency handling, and diagnostic model require separate specification.
+
+### 16.5 Build scripts
+
+The design MUST distinguish declarative build configuration from arbitrary executable build scripts.
+
+The compiler MUST be able to identify which packages execute code during the build process.
+
+---
+
+## 17. Standard library and core package organization
+
+### 17.1 Standard library organization
+
+The standard library SHOULD be divided into independently identifiable packages or crates where doing so improves dependency control and target compatibility.
+
+Potential components include:
+
+- core language support;
+- allocation;
+- collections;
+- synchronization;
+- concurrency;
+- memory management;
+- hardware access;
+- I/O;
+- filesystem;
+- networking;
+- diagnostics;
+- runtime services.
+
+### 17.2 Freestanding support
+
+A freestanding build MUST be able to avoid unsupported runtime dependencies.
+
+The compiler and package manager MUST provide a way to identify transitive dependencies on:
+
+- operating-system facilities;
+- dynamic allocation;
+- threading;
+- TLS;
+- unwinding;
+- hosted I/O;
+- process services.
+
+### 17.3 Kernel profiles
+
+Kernel-oriented projects SHOULD be able to depend on a restricted package set.
+
+A package's required effects, runtime capabilities, target features, and unsafe surface SHOULD be available for inspection.
+
+### 17.4 Standard library versioning
+
+Standard-library compatibility MUST be defined independently of package source organization.
+
+A compiler MUST NOT silently combine incompatible core library interfaces.
+
+---
+
+## 18. Linking and artifact organization
+
+### 18.1 Artifact classes
+
+The build system SHOULD distinguish:
+
+- intermediate LLVM IR;
+- target object files;
+- static archives;
+- shared libraries;
+- executable files;
+- debug artifacts;
+- interface metadata;
+- generated binding files.
+
+### 18.2 Static and dynamic linking
+
+Packages and crate targets MAY generate statically or dynamically linked artifacts where supported by the target platform.
+
+The build system MUST record linking requirements.
+
+### 18.3 Link dependencies
+
+The linker dependency graph MUST account for:
+
+- object files;
+- static libraries;
+- shared libraries;
+- runtime components;
+- foreign libraries;
+- linker scripts;
+- target-specific startup objects.
+
+### 18.4 Symbol conflicts
+
+Conflicting externally visible symbols MUST be diagnosed or handled according to an explicit symbol-resolution contract.
+
+The compiler MUST distinguish source-level name collisions from linker-level symbol collisions.
+
+### 18.5 Link-time optimization
+
+Link-time optimization MAY be enabled through LLVM.
+
+LTO MUST NOT alter Tether's ownership, effects, ABI, or safety semantics.
+
+Tether MUST NOT create a second optimization framework in order to manage crate boundaries.
+
+### 18.6 Linker scripts
+
+Kernel and embedded builds commonly require explicit linker scripts.
+
+The build system SHOULD support target-specific linker inputs, with declared provenance and deterministic ordering.
+
+---
+
+## 19. Cross-language package dependencies
+
+Packages may contain or consume artifacts produced by languages other than Tether.
+
+The package and compilation systems MUST distinguish language identity from artifact identity.
+
+### 19.1 C dependencies
+
+C dependencies MUST comply with TTH-011.
+
+The build graph SHOULD track:
+
+- C source inputs;
+- C compiler version;
+- compiler options;
+- target ABI;
+- header dependencies;
+- generated headers;
+- native libraries.
+
+### 19.2 Rust dependencies
+
+Rust dependencies MUST comply with TTH-012.
+
+The build graph SHOULD track:
+
+- Rust toolchain identity;
+- Cargo metadata where applicable;
+- enabled features;
+- target triple;
+- panic strategy;
+- runtime requirements;
+- ABI artifacts;
+- native dependencies.
+
+### 19.3 Foreign artifact validation
+
+Foreign artifacts MUST identify their target compatibility.
+
+Tether MUST NOT assume that a foreign artifact is compatible merely because the linker accepts its object format.
+
+### 19.4 Mixed-language dependency graph
+
+A mixed-language project SHOULD have one inspectable overall build graph while preserving language-specific compilation and runtime semantics.
+
+---
+
+## 20. Reproducible builds
+
+### 20.1 Build identity
+
+A production build SHOULD be reproducible from a complete, recorded set of inputs.
+
+Its identity SHOULD include:
+
+- source content;
+- package manifests;
+- dependency lockfile;
+- dependency source hashes;
+- compiler and linker identities;
+- target triple;
+- target configuration;
+- feature selection;
+- generated input hashes;
+- relevant environment configuration.
+
+### 20.2 Undeclared host state
+
+The build system MUST NOT silently depend on undeclared host state.
+
+Examples include:
+
+- arbitrary environment variables;
+- host-installed libraries;
+- untracked configuration files;
+- network responses;
+- filesystem enumeration order;
+- local compiler settings;
+- undeclared tool versions.
+
+### 20.3 Network access
+
+Ordinary compilation SHOULD be separable from network-based dependency retrieval.
+
+A production build using an existing dependency lockfile SHOULD be capable of running without network access, provided all required inputs are available locally.
+
+### 20.4 Reproducibility reports
+
+The build system SHOULD generate a report describing:
+
+- resolved dependency graph;
+- source identities;
+- compiler and linker versions;
+- build configuration;
+- generated artifacts;
+- environment assumptions;
+- reproducibility limitations.
+
+### 20.5 Deterministic artifact generation
+
+The build system SHOULD produce deterministic artifacts when all relevant inputs and toolchain behavior permit it.
+
+Timestamps, random identifiers, directory traversal order, and host-specific paths MUST NOT introduce uncontrolled nondeterminism.
+
+---
+
+## 21. Security and dependency trust
+
+### 21.1 Package trust
+
+A package is not trusted merely because it is part of a workspace or dependency graph.
+
+Trust MUST be evaluated independently of source organization.
+
+### 21.2 Dependency visibility
+
+The package manager SHOULD provide a complete transitive dependency report.
+
+The report SHOULD include:
+
+- direct and transitive dependencies;
+- dependency versions;
+- source origins;
+- native components;
+- build-time executables;
+- generated-code tools;
+- foreign-language artifacts.
+
+### 21.3 Supply-chain integrity
+
+The package system SHOULD support source and artifact integrity verification.
+
+It SHOULD allow package provenance information to be recorded and checked.
+
+### 21.4 Build-time trust boundary
+
+Build scripts, procedural macros, code generators, and compiler extensions may execute code with build-time privileges.
+
+Their trust requirements MUST be distinct from those of ordinary compiled library code.
+
+### 21.5 Reproducibility and verification
+
+Reproducible builds and formal verification are related but distinct.
+
+A reproducible artifact does not prove that its source is correct.
+
+A verified source program does not prove that an untrusted compiler or build process produced the intended artifact.
+
+The build architecture SHOULD preserve enough provenance to connect source, interface, verification results, and generated artifacts.
+
+---
+
+## 22. Diagnostics and development tooling
+
+### 22.1 Module diagnostics
+
+The compiler MUST report:
+
+- missing modules;
+- ambiguous module resolution;
+- duplicate module identities;
+- inaccessible declarations;
+- unresolved imports;
+- conflicting imports;
+- invalid re-exports;
+- invalid visibility paths.
+
+### 22.2 Package diagnostics
+
+The package manager MUST report:
+
+- missing dependencies;
+- incompatible version constraints;
+- dependency cycles;
+- unavailable target packages;
+- invalid manifests;
+- feature conflicts;
+- integrity failures.
+
+### 22.3 Compilation diagnostics
+
+The compiler SHOULD identify the dependency chain responsible for a compilation failure.
+
+Diagnostics SHOULD distinguish:
+
+- source-level errors;
+- interface errors;
+- dependency errors;
+- target incompatibility;
+- code-generation failures;
+- linker failures;
+- verification failures.
+
+### 22.4 Tooling
+
+The development toolchain SHOULD expose commands or machine-readable APIs for:
+
+- listing modules;
+- listing crate targets;
+- listing packages;
+- inspecting dependency graphs;
+- showing resolved compilation units;
+- explaining rebuild invalidation;
+- showing generated artifacts;
+- inspecting crate interfaces;
+- generating dependency reports.
+
+---
+
+## 23. Formal invariants
+
+| ID | Invariant | Requirement |
+|---|---|---|
+| `TTH-MOD-INV-001` | Module Identity | Each module has one unambiguous identity within its crate |
+| `TTH-MOD-INV-002` | Module Resolution | Module resolution is deterministic |
+| `TTH-MOD-INV-003` | Namespace Integrity | Declarations occupy valid, explicitly defined namespaces |
+| `TTH-MOD-INV-004` | Import Correctness | Every import resolves to an accessible declaration |
+| `TTH-MOD-INV-005` | Re-export Integrity | Re-exports preserve original declaration identity |
+| `TTH-MOD-INV-006` | Visibility Enforcement | Access rules are enforced by the compiler |
+| `TTH-MOD-INV-007` | Interface Privacy | Private declarations are not unintentionally exposed |
+| `TTH-MOD-INV-008` | Crate Isolation | Crates retain independent namespace and compilation boundaries |
+| `TTH-MOD-INV-009` | Package Identity | Package identities are unambiguous |
+| `TTH-MOD-INV-010` | Dependency Explicitness | External dependencies are declared |
+| `TTH-MOD-INV-011` | Dependency Determinism | Dependency resolution is deterministic for fixed inputs |
+| `TTH-MOD-INV-012` | Dependency Integrity | Resolved dependency identities and contents are validated |
+| `TTH-MOD-INV-013` | Workspace Isolation | Workspace membership does not bypass package or crate boundaries |
+| `TTH-MOD-INV-014` | Configuration Explicitness | Compilation-affecting configuration is recorded |
+| `TTH-MOD-INV-015` | Conditional Determinism | Conditional compilation has deterministic outcomes |
+| `TTH-MOD-INV-016` | Compilation Identity | Compilation units have distinguishable build identities |
+| `TTH-MOD-INV-017` | Interface Validity | Imported crate interfaces are validated before use |
+| `TTH-MOD-INV-018` | Incremental Correctness | Incremental builds are equivalent to clean builds |
+| `TTH-MOD-INV-019` | Cache Integrity | Incompatible or corrupted artifacts are rejected |
+| `TTH-MOD-INV-020` | Build Graph Correctness | Compilation and linking follow declared dependencies |
+| `TTH-MOD-INV-021` | Foreign Artifact Compatibility | Foreign artifacts satisfy their declared target and ABI requirements |
+| `TTH-MOD-INV-022` | Build Input Completeness | Relevant build inputs are declared and accounted for |
+| `TTH-MOD-INV-023` | Reproducibility Accountability | Reproducibility assumptions are explicit |
+| `TTH-MOD-INV-024` | Build Trust Transparency | Executable build-time dependencies are identifiable |
+| `TTH-MOD-INV-025` | Backend Separation | Tether owns frontend semantics and LLVM owns backend optimization and code generation |
+
+---
+
+## 24. Required testing
+
+The compiler, package manager, build system, and linker integration MUST include tests covering the following areas.
+
+| Test ID | Test area |
+|---|---|
+| `TTH-MOD-001` | Crate root discovery |
+| `TTH-MOD-002` | Inline module declarations |
+| `TTH-MOD-003` | Out-of-line module declarations |
+| `TTH-MOD-004` | Nested modules |
+| `TTH-MOD-005` | Module path mapping |
+| `TTH-MOD-006` | Missing module diagnostics |
+| `TTH-MOD-007` | Duplicate module identity rejection |
+| `TTH-MOD-008` | Explicit module path handling |
+| `TTH-MOD-009` | Source inclusion behavior |
+| `TTH-MOD-010` | Canonical declaration paths |
+| `TTH-MOD-011` | Relative path resolution |
+| `TTH-MOD-012` | Namespace collision detection |
+| `TTH-MOD-013` | Name shadowing rules |
+| `TTH-MOD-014` | Declaration order independence |
+| `TTH-MOD-015` | Cross-module type references |
+| `TTH-MOD-016` | Cyclic declaration references |
+| `TTH-MOD-017` | Explicit imports |
+| `TTH-MOD-018` | Renamed imports |
+| `TTH-MOD-019` | Grouped imports |
+| `TTH-MOD-020` | Glob import behavior |
+| `TTH-MOD-021` | Re-export identity |
+| `TTH-MOD-022` | Re-export visibility checks |
+| `TTH-MOD-023` | Private visibility enforcement |
+| `TTH-MOD-024` | Public visibility enforcement |
+| `TTH-MOD-025` | Crate-level visibility |
+| `TTH-MOD-026` | Restricted visibility |
+| `TTH-MOD-027` | Field visibility |
+| `TTH-MOD-028` | Public interface privacy |
+| `TTH-MOD-029` | Multiple crate roots in one package |
+| `TTH-MOD-030` | Crate identity separation |
+| `TTH-MOD-031` | Binary and library target separation |
+| `TTH-MOD-032` | Package manifest validation |
+| `TTH-MOD-033` | Package identity uniqueness |
+| `TTH-MOD-034` | Dependency version resolution |
+| `TTH-MOD-035` | Lockfile generation |
+| `TTH-MOD-036` | Lockfile reproducibility |
+| `TTH-MOD-037` | Dependency cycle detection |
+| `TTH-MOD-038` | Dependency override behavior |
+| `TTH-MOD-039` | Workspace membership |
+| `TTH-MOD-040` | Workspace isolation |
+| `TTH-MOD-041` | Workspace-wide builds |
+| `TTH-MOD-042` | Target-specific dependencies |
+| `TTH-MOD-043` | Conditional module compilation |
+| `TTH-MOD-044` | Conditional feature selection |
+| `TTH-MOD-045` | Conflicting feature detection |
+| `TTH-MOD-046` | Configuration reproducibility |
+| `TTH-MOD-047` | Configuration combination analysis |
+| `TTH-MOD-048` | Interface metadata generation |
+| `TTH-MOD-049` | Interface metadata validation |
+| `TTH-MOD-050` | Interface version incompatibility |
+| `TTH-MOD-051` | Public interface invalidation |
+| `TTH-MOD-052` | Private implementation invalidation |
+| `TTH-MOD-053` | Generic interface consumption |
+| `TTH-MOD-054` | Verification metadata propagation |
+| `TTH-MOD-055` | Clean compilation |
+| `TTH-MOD-056` | Incremental compilation |
+| `TTH-MOD-057` | Incremental versus clean build equivalence |
+| `TTH-MOD-058` | Parallel compilation determinism |
+| `TTH-MOD-059` | Compilation cache integrity |
+| `TTH-MOD-060` | Cache invalidation correctness |
+| `TTH-MOD-061` | Build-time code generation |
+| `TTH-MOD-062` | Build-script environment isolation |
+| `TTH-MOD-063` | Generated artifact provenance |
+| `TTH-MOD-064` | Standard library dependency analysis |
+| `TTH-MOD-065` | Freestanding dependency validation |
+| `TTH-MOD-066` | Static linking |
+| `TTH-MOD-067` | Dynamic linking |
+| `TTH-MOD-068` | Symbol conflict detection |
+| `TTH-MOD-069` | Linker-script integration |
+| `TTH-MOD-070` | Cross-language dependency integration |
+| `TTH-MOD-071` | Target incompatibility detection |
+| `TTH-MOD-072` | Reproducible artifact generation |
+| `TTH-MOD-073` | Dependency integrity verification |
+| `TTH-MOD-074` | Build graph inspection |
+| `TTH-MOD-075` | Build provenance reporting |
+
+Testing SHOULD include large synthetic projects with deep module hierarchies, many packages, large dependency graphs, and multiple target configurations.
+
+Performance testing SHOULD measure:
+
+- clean build time;
+- incremental build time;
+- dependency resolution time;
+- module discovery time;
+- interface metadata generation time;
+- cache hit rate;
+- memory consumption during compilation;
+- parallel compilation scalability;
+- unnecessary invalidation frequency.
+
+---
+
+## 25. Open design questions
+
+These questions remain unresolved.
+
+### Module system
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-013-OQ-001` | Should modules be declared exclusively through explicit `mod` declarations, or should directory-based automatic module discovery also be supported? | Determines how explicit and predictable source organization must be |
+| `TTH-013-OQ-002` | What exact source-file mapping rules should module declarations follow? | Determines how module hierarchies map to the filesystem |
+| `TTH-013-OQ-003` | Should arbitrary module paths be allowed through attributes, or must modules follow package-root-relative conventions? | Affects build reproducibility and path security |
+| `TTH-013-OQ-004` | Should textual source inclusion exist separately from module declarations? | Determines whether textual composition is part of the language |
+| `TTH-013-OQ-005` | Should name resolution use separate namespaces for types, values, macros, and modules? | Affects ambiguity, language complexity, and compatibility |
+| `TTH-013-OQ-006` | Should wildcard imports be supported? | Determines whether imports are always explicit at the item level |
+| `TTH-013-OQ-007` | What exact restricted visibility forms should exist? | Determines encapsulation granularity |
+| `TTH-013-OQ-008` | Should packages have any visibility scope distinct from crate visibility? | Affects multi-crate packages and API boundaries |
+| `TTH-013-OQ-009` | Should circular module references be unrestricted subject to type checking, or should specific dependency cycles be prohibited? | Affects name resolution and initialization analysis |
+
+### Crates and packages
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-013-OQ-010` | Should the language formally use the term crate, or should Tether use a distinct term for its compilation unit? | Establishes terminology and compatibility expectations |
+| `TTH-013-OQ-011` | Should a package be required to contain at least one crate target? | Determines whether metadata-only packages are valid |
+| `TTH-013-OQ-012` | Which crate kinds should be first-class compiler targets? | Determines the target and artifact model |
+| `TTH-013-OQ-013` | Can a package contain multiple library crates, or exactly one primary library target? | Affects package organization and dependency interfaces |
+| `TTH-013-OQ-014` | Should a crate be allowed to depend on multiple versions of the same package? | Affects type identity, linking, and dependency resolution |
+| `TTH-013-OQ-015` | Should package identity include source origin as part of its canonical identity? | Prevents collisions between independently sourced packages |
+| `TTH-013-OQ-016` | Should dependency cycles ever be permitted between packages? | Affects independent compilation and interface generation |
+| `TTH-013-OQ-017` | Should dependency resolution use semantic versioning, exact versions, content hashes, or a combination? | Determines compatibility and reproducibility policy |
+| `TTH-013-OQ-018` | Should workspaces require a single shared lockfile, or permit package-specific lockfiles? | Affects independent package development and coordinated builds |
+
+### Features and configuration
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-013-OQ-019` | What exact conditional-compilation syntax and configuration vocabulary should Tether provide? | Defines the interface for target-specific code |
+| `TTH-013-OQ-020` | Should features be unified across dependency instances, isolated per dependency, or governed by another model? | Affects compilation determinism and configuration conflicts |
+| `TTH-013-OQ-021` | Should feature selection be additive only, or should packages support mutually exclusive and negatively selected features? | Affects configuration complexity |
+| `TTH-013-OQ-022` | Should target capabilities be exposed as compiler-provided configuration values or explicit package requirements? | Connects the build system to hardware capability validation |
+| `TTH-013-OQ-023` | Should profiles such as kernel, freestanding, embedded, and hosted be standardized or entirely user-defined? | Determines how target assumptions are shared |
+| `TTH-013-OQ-024` | How should the compiler handle configuration combinations that are unsupported or contradictory? | Determines whether invalid builds fail early and consistently |
+
+### Compilation and interfaces
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-013-OQ-025` | Should TMI be a stable, versioned public compiler artifact or an implementation-specific cache format? | Determines compatibility and distribution requirements |
+| `TTH-013-OQ-026` | What exact information must appear in crate interface metadata? | Determines separate-compilation capabilities |
+| `TTH-013-OQ-027` | Should generic implementation bodies be distributed in interface metadata, source form, or another representation? | Affects privacy, code generation, and downstream compilation |
+| `TTH-013-OQ-028` | Should crate interfaces include machine-checkable proof certificates and verification assumptions? | Connects separate compilation to TTH-006 |
+| `TTH-013-OQ-029` | Should compilation units be cached at crate level, module level, declaration level, or a combination? | Determines incremental compilation granularity |
+| `TTH-013-OQ-030` | What exact inputs define compilation-unit identity and cache validity? | Prevents incorrect reuse of compiled artifacts |
+| `TTH-013-OQ-031` | Should cross-crate LTO be a standard build feature or a target-specific optional capability? | Affects optimization flexibility and build complexity |
+| `TTH-013-OQ-032` | Should the compiler permit multiple incompatible configurations of the same crate inside one final executable? | Affects duplicate symbols, type identity, and code size |
+
+### Build execution and distribution
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-013-OQ-033` | Should executable build scripts be permitted, or should builds use declarative configuration and isolated generators only? | Determines the build-system trust boundary |
+| `TTH-013-OQ-034` | Should procedural macros be part of the language, a compiler extension system, or a separate facility? | Affects compile-time code execution and TCB size |
+| `TTH-013-OQ-035` | How restrictive should build-time sandboxing be? | Affects security, reproducibility, and developer tooling |
+| `TTH-013-OQ-036` | Should generated source be committed, regenerated during builds, or support both models? | Affects source provenance and build reproducibility |
+| `TTH-013-OQ-037` | Should dependency retrieval and compilation be separate mandatory operations? | Determines offline-build guarantees |
+| `TTH-013-OQ-038` | Should package signatures and publisher identity be mandatory, optional, or outside the package system? | Affects supply-chain trust |
+| `TTH-013-OQ-039` | Should build artifacts use a standardized content-addressed store? | Affects caching, integrity, and distributed builds |
+| `TTH-013-OQ-040` | Should the build system support remote compilation and remote caches? | Affects scalability and trust architecture |
+| `TTH-013-OQ-041` | Should C and Rust dependencies be represented as ordinary package dependencies or as a separate foreign-artifact dependency class? | Determines mixed-language build graph semantics |
+| `TTH-013-OQ-042` | What compatibility guarantees should package and interface metadata provide across Tether compiler releases? | Determines long-term library distribution and ABI evolution |
+
+---
+
+## 26. Completion criteria
+
+TTH-013 is ready for implementation planning when:
+
+1. Module identity and source-file resolution rules are fully specified.
+2. Namespace and name-resolution semantics are deterministic.
+3. Import, re-export, and visibility rules are complete.
+4. Crate and package boundaries are formally distinguished.
+5. Supported package targets are enumerated.
+6. Dependency identity, resolution, and locking are defined.
+7. Workspace semantics are established.
+8. Conditional compilation and feature propagation are specified.
+9. The compilation-unit identity model is complete.
+10. Interface metadata format and validation rules are established.
+11. Incremental compilation invalidation rules are defined.
+12. Build-time code execution and generated source have explicit trust models.
+13. Linking and cross-language dependencies are integrated.
+14. Reproducibility requirements are specified.
+15. Required invariants and test obligations are satisfied.
+
+**Architectural consequence:** Tether's module hierarchy defines how code is organized and accessed. Packages define how code is distributed and versioned. Crates define language-level compilation boundaries. Compilation units define the precise instances the compiler builds.
+
+# TTH-014: Generics, Traits, and Polymorphism
+
+**Specification ID:** `TTH-014`  
+**Title:** Generics, Traits, and Polymorphism  
+**Status:** Proposed, awaiting design-question resolution  
+**Dependencies:** TTH-001 through TTH-013  
+**Primary concern:** Define parametric types, generic functions, trait contracts, implementation resolution, static and dynamic polymorphism, and the compilation mechanisms required to implement them.
+
+---
+
+## 1. Design objectives
+
+Tether requires an abstraction system capable of expressing reusable algorithms, hardware-independent interfaces, generic data structures, constrained operations, and dynamically extensible interfaces.
+
+The system must support low-level programming without forcing developers to surrender control over representation, memory behavior, or execution costs.
+
+Tether MUST provide mechanisms for:
+
+1. Generic functions and types.
+2. Explicit generic parameters and arguments.
+3. Compile-time constraints on generic parameters.
+4. Traits as formal behavioral and capability contracts.
+5. Trait implementation and resolution.
+6. Associated types and associated constants.
+7. Generic methods and generic trait implementations.
+8. Static polymorphism and monomorphization.
+9. Dynamic polymorphism where explicitly requested.
+10. Trait object representation and lifetime management.
+11. Compile-time validation of implementation compatibility.
+12. Coherence rules preventing conflicting implementations.
+13. Generic interaction with ownership, borrowing, and lifetimes.
+14. Generic interaction with effects and execution contexts.
+15. Generic interaction with unsafe operations and formal verification.
+16. Separate compilation and cross-crate implementation resolution.
+17. Predictable code generation and resource usage.
+
+**Fundamental principle:** Abstraction MUST preserve explicit types, explicit contracts, and predictable execution semantics.
+
+The compiler MUST NOT introduce implicit type inference into the generic system unless separately authorized by the language's type-system specification.
+
+A generic abstraction MUST NOT silently introduce allocation, dynamic dispatch, synchronization, or additional runtime effects.
+
+---
+
+## 2. Terminology
+
+| Term | Definition |
+|---|---|
+| Generic declaration | A declaration parameterized by types, constants, lifetimes, or other permitted parameters |
+| Type parameter | A named parameter representing a type |
+| Const parameter | A compile-time value parameter |
+| Lifetime parameter | A parameter representing a lifetime relationship |
+| Trait | A named contract describing required types, constants, and operations |
+| Trait implementation | A declaration satisfying a trait's requirements for particular types |
+| Trait bound | A constraint requiring a type to implement a trait |
+| Associated type | A type declared as part of a trait and selected by an implementation |
+| Associated constant | A constant declared as part of a trait |
+| Static dispatch | Compile-time selection of a concrete implementation |
+| Dynamic dispatch | Runtime selection of an implementation through an indirect interface |
+| Monomorphization | Generation of concrete implementations for particular generic arguments |
+| Coherence | Rules ensuring trait implementation resolution is unambiguous |
+| Orphan rule | A restriction on which crates may implement a trait for a type |
+| Blanket implementation | A generic implementation applying to a family of types |
+| Trait object | A dynamically dispatched value exposing a specified trait interface |
+| Specialization | Selection of a more specific implementation when multiple implementations overlap |
+| Generic constraint solver | Compiler subsystem resolving trait and generic obligations |
+
+These definitions MUST remain distinct from ordinary subtype inheritance.
+
+---
+
+## 3. Generic declarations
+
+### 3.1 General model
+
+A generic declaration defines an item in terms of one or more explicit parameters.
+
+Candidate parameters include:
+
+- type parameters;
+- const parameters;
+- lifetime parameters;
+- effect parameters, if supported by TTH-007;
+- other explicitly specified compile-time parameters.
+
+Example:
+
+```rust
+pub fn identity<T>(value: T) -> T {
+    value
+}
+```
+
+The generic declaration defines a family of functions parameterized by `T`.
+
+### 3.2 Parameter declarations
+
+Generic parameters MUST have explicit declarations.
+
+```rust
+pub struct Array<T, const N: usize> {
+    elements: [T; N],
+}
+```
+
+The compiler MUST validate:
+
+- parameter identity;
+- parameter kind;
+- parameter scope;
+- parameter constraints;
+- parameter usage;
+- argument compatibility.
+
+### 3.3 Parameter kinds
+
+Generic parameter kinds MUST be distinguishable.
+
+A type argument MUST NOT be silently accepted where a const argument is required.
+
+Likewise, a const argument MUST NOT be treated as a type.
+
+### 3.4 Explicit generic arguments
+
+Tether's no-inference rule applies to generic arguments.
+
+A generic function call SHOULD explicitly identify its generic arguments.
+
+```rust
+let value: u32 = identity::<u32>(42);
+```
+
+The compiler MUST NOT silently infer an omitted generic type argument.
+
+The syntax for specifying lifetime and effect arguments MUST be consistent with their respective specifications.
+
+### 3.5 Generic parameter ordering
+
+Tether MUST define deterministic parameter ordering.
+
+For example:
+
+```rust
+pub struct Buffer<T, const SIZE: usize>;
+```
+
+Arguments MUST correspond to the declared parameter kinds and ordering unless an explicitly specified named-argument mechanism exists.
+
+### 3.6 Scope
+
+Generic parameters are scoped to the declaration that introduces them.
+
+Nested declarations MUST follow explicitly defined shadowing and name-resolution rules.
+
+A generic parameter MUST NOT silently replace an unrelated declaration in an outer scope.
+
+### 3.7 Unused parameters
+
+The compiler MUST define whether unused generic parameters are legal.
+
+Unused parameters may indicate mistakes, redundant abstraction, or intentional type-level distinctions.
+
+Diagnostics SHOULD distinguish these cases where possible.
+
+---
+
+## 4. Generic functions and methods
+
+### 4.1 Generic functions
+
+Functions MAY declare generic parameters.
+
+```rust
+pub fn exchange<T>(
+    left: &mut T,
+    right: &mut T,
+) {
+    let temporary = replace(left, right);
+    *right = temporary;
+}
+```
+
+The function body MUST be type-checked against the declared generic constraints.
+
+### 4.2 Generic methods
+
+Methods MAY introduce generic parameters independently of their containing type.
+
+```rust
+pub struct RegisterBank<T> {
+    registers: T,
+}
+
+impl<T> RegisterBank<T> {
+    pub fn inspect<U>(&self, value: U) -> U {
+        value
+    }
+}
+```
+
+The compiler MUST distinguish:
+
+- generic parameters of the containing type;
+- generic parameters of the implementation;
+- generic parameters of the method.
+
+### 4.3 Generic return types
+
+Return types MAY depend on generic parameters.
+
+The compiler MUST verify that every return path satisfies the declared return type.
+
+### 4.4 Generic closures
+
+Whether closures can declare generic parameters directly remains open.
+
+Generic functions and generic function pointers MUST remain distinguishable from ordinary closures.
+
+### 4.5 Generic function pointers
+
+A generic function is not automatically representable as a single ordinary function pointer.
+
+Tether MUST define how generic functions become concrete callable entities.
+
+A concrete function pointer MAY refer to a specific instantiation.
+
+An unresolved generic function MUST NOT be implicitly converted into a runtime-polymorphic function pointer.
+
+---
+
+## 5. Generic types
+
+### 5.1 Generic structures
+
+Structures MAY declare type parameters.
+
+```rust
+pub struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+```
+
+Each concrete instantiation has a type identity determined by its generic arguments.
+
+### 5.2 Generic enumerations
+
+Enumerations MAY use generic parameters.
+
+```rust
+pub enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+```
+
+Every variant MUST obey the representation and validity rules of the instantiated type.
+
+### 5.3 Generic unions
+
+Generic unions MAY be supported subject to the restrictions of TTH-005 and TTH-010.
+
+Their representations MUST be valid for every permitted instantiation.
+
+### 5.4 Generic aliases
+
+Type aliases MAY introduce generic parameters.
+
+```rust
+pub type AddressArray<T, const N: usize> = [T; N];
+```
+
+An alias MUST NOT create a distinct nominal type unless a separate nominal declaration is used.
+
+### 5.5 Recursive generic types
+
+Recursive generic types MAY be supported.
+
+The compiler MUST distinguish legal recursive type structures from infinitely sized or otherwise invalid representations.
+
+Recursive layout validation MUST account for indirection, pointer representation, and target-specific layout rules.
+
+### 5.6 Generic representation attributes
+
+Attributes such as `#[repr(C)]`, `#[repr(transparent)]`, and `#[repr(align(...))]` MUST retain their defined semantics for generic types.
+
+The compiler MUST validate every concrete instantiation for which representation constraints matter.
+
+A generic type MUST NOT receive a stable foreign representation merely because its declaration carries a representation attribute.
+
+---
+
+## 6. Const generics
+
+### 6.1 General model
+
+Const generics permit compile-time values to parameterize declarations.
+
+```rust
+pub struct FixedBuffer<T, const N: usize> {
+    elements: [T; N],
+}
+```
+
+Const parameters MAY represent:
+
+- array lengths;
+- fixed capacities;
+- compile-time dimensions;
+- bit widths;
+- hardware register counts;
+- statically defined resource limits;
+- other permitted compile-time values.
+
+### 6.2 Const parameter types
+
+The language MUST define the types permitted as const generic parameters.
+
+Const parameters MUST have a well-defined compile-time representation and equality relation.
+
+### 6.3 Constant expressions
+
+The compiler MAY support expressions involving const parameters.
+
+```rust
+pub struct DoubleBuffer<T, const N: usize> {
+    first: [T; N],
+    second: [T; N],
+}
+```
+
+More complex expressions may introduce substantial evaluation and proof obligations.
+
+The language MUST define which expressions are legal in generic constant contexts.
+
+### 6.4 Const evaluation
+
+Const generic expressions MUST be evaluated deterministically.
+
+Evaluation MUST reject:
+
+- arithmetic overflow where the operation is defined to reject overflow;
+- invalid array dimensions;
+- unsupported operations;
+- unavailable runtime values;
+- non-terminating compile-time evaluation.
+
+### 6.5 Const parameter equality
+
+The compiler MUST define how const arguments are compared for type identity and specialization.
+
+Expressions that evaluate to the same permitted value SHOULD have explicitly defined equivalence semantics.
+
+### 6.6 Generic constant constraints
+
+The language MAY support constraints over const parameters.
+
+Example:
+
+```rust
+pub struct PowerOfTwoBuffer<T, const N: usize>
+where
+    N > 0,
+    (N & (N - 1)) == 0,
+{
+    elements: [T; N],
+}
+```
+
+This syntax is illustrative.
+
+The actual constraint language, arithmetic semantics, and proof requirements remain open.
+
+---
+
+## 7. Traits
+
+### 7.1 General model
+
+A trait describes a contract that a type may satisfy.
+
+Traits define requirements without prescribing a particular representation or implementation strategy.
+
+Example:
+
+```rust
+pub trait Readable {
+    type Error;
+
+    fn read(
+        &mut self,
+        output: &mut [u8],
+    ) -> Result<usize, Self::Error>;
+}
+```
+
+A trait MAY contain:
+
+- required methods;
+- default method implementations;
+- associated types;
+- associated constants;
+- generic parameters;
+- supertrait requirements;
+- documented safety contracts;
+- formal behavioral contracts.
+
+### 7.2 Trait declarations
+
+Traits MUST have explicit identities and visibility.
+
+Trait names MUST participate in the declared namespace rules of TTH-013.
+
+A trait declaration MUST define its required items and constraints.
+
+### 7.3 Required methods
+
+An implementation MUST provide every required method unless a valid default implementation satisfies the requirement.
+
+Method signatures MUST match the trait's requirements.
+
+Compatibility includes:
+
+- parameter types;
+- return types;
+- generic constraints;
+- lifetime relationships;
+- effect declarations;
+- execution-context requirements;
+- relevant attributes.
+
+### 7.4 Default implementations
+
+Traits MAY provide default method implementations.
+
+```rust
+pub trait Resettable {
+    fn reset(&mut self);
+
+    fn is_resettable(&self) -> bool {
+        true
+    }
+}
+```
+
+An implementation MAY use a valid default implementation unless the trait imposes an override requirement.
+
+Default method dispatch MUST obey the normal implementation-resolution rules.
+
+### 7.5 Trait constants
+
+Traits MAY define associated constants.
+
+```rust
+pub trait RegisterWidth {
+    const WIDTH: usize;
+}
+```
+
+Each implementation MUST provide the constant or use a valid default.
+
+The compiler MUST validate constant expressions under the rules of TTH-003 and the const-evaluation subsystem.
+
+### 7.6 Supertraits
+
+A trait MAY require another trait.
+
+```rust
+pub trait Storage:
+    Readable + Writable
+{
+}
+```
+
+Implementing `Storage` requires satisfying its supertrait obligations.
+
+The compiler MUST resolve transitive supertrait requirements.
+
+Supertrait cycles MUST be detected and classified.
+
+### 7.7 Trait visibility
+
+A public trait forms part of a crate's public interface.
+
+Its public methods, associated types, constants, and supertrait constraints MUST satisfy the visibility rules of TTH-013.
+
+A public trait MUST NOT silently expose private types through its required interface.
+
+---
+
+## 8. Trait implementations
+
+### 8.1 Implementation declarations
+
+A type satisfies a trait through an explicit implementation declaration.
+
+```rust
+pub struct RamStorage {
+    base: usize,
+    length: usize,
+}
+
+impl Readable for RamStorage {
+    type Error = ReadError;
+
+    fn read(
+        &mut self,
+        output: &mut [u8],
+    ) -> Result<usize, Self::Error> {
+        // Implementation
+        Ok(0)
+    }
+}
+```
+
+The compiler MUST verify the implementation against the full trait contract.
+
+### 8.2 Implementation completeness
+
+Every required associated item MUST be implemented.
+
+Missing or incompatible declarations MUST produce compile-time errors.
+
+### 8.3 Method compatibility
+
+An implementation MUST NOT weaken required safety preconditions or invalidate required postconditions.
+
+The compiler MUST validate effect and context compatibility according to TTH-007.
+
+### 8.4 Inherent implementations
+
+Tether MAY support methods associated directly with a type without implementing a trait.
+
+Candidate syntax:
+
+```rust
+impl RamStorage {
+    pub fn new(base: usize, length: usize) -> Self {
+        Self { base, length }
+    }
+}
+```
+
+Inherent implementations MUST remain distinguishable from trait implementations.
+
+### 8.5 Multiple implementations
+
+The compiler MUST define when multiple implementations of the same trait for the same type are legal.
+
+Ambiguous implementations MUST NOT be resolved using source-file order or arbitrary compiler selection.
+
+### 8.6 Conditional implementations
+
+Implementations MAY be conditional on generic constraints.
+
+```rust
+impl<T: Copy> CloneValue for T {
+    // Implementation
+}
+```
+
+Conditional implementation validity MUST be checked through the generic constraint solver.
+
+### 8.7 Negative implementations
+
+The language MAY support explicitly stating that a type does not implement a trait.
+
+The semantics of negative implementations, including interaction with generic bounds and future implementations, remain open.
+
+---
+
+## 9. Trait bounds and constraints
+
+### 9.1 Basic bounds
+
+Generic parameters MAY be constrained by traits.
+
+```rust
+pub fn inspect<T: Readable>(
+    value: &mut T,
+) {
+    // Operations permitted by Readable
+}
+```
+
+A generic function may only rely on capabilities established by its declared constraints.
+
+### 9.2 Multiple bounds
+
+Multiple requirements MAY be specified.
+
+```rust
+pub fn process<T: Readable + Writable>(
+    value: &mut T,
+) {
+}
+```
+
+The compiler MUST verify every bound.
+
+### 9.3 Where clauses
+
+Complex bounds MAY be expressed through a where-clause.
+
+```rust
+pub fn transfer<S, D>(
+    source: &mut S,
+    destination: &mut D,
+)
+where
+    S: Readable,
+    D: Writable,
+{
+}
+```
+
+The exact syntax MUST be consistent across functions, methods, types, and implementations.
+
+### 9.4 Associated-type constraints
+
+Bounds MAY constrain associated types.
+
+```rust
+pub fn process<S>(
+    source: &mut S,
+)
+where
+    S: Readable<Error = IoError>,
+{
+}
+```
+
+The compiler MUST verify the equality constraint.
+
+### 9.5 Lifetime constraints
+
+Trait bounds MAY include lifetime requirements where permitted by TTH-004.
+
+The generic constraint system MUST NOT accept a reference lifetime incompatible with the trait's required usage.
+
+### 9.6 Effect constraints
+
+Trait method declarations MUST participate in TTH-007.
+
+A generic implementation MUST satisfy the effect requirements of the trait contract.
+
+Effect polymorphism MAY be used where formally supported.
+
+A generic bound MUST NOT silently grant additional capabilities or effects.
+
+### 9.7 Execution-context constraints
+
+Trait methods MAY declare context requirements.
+
+An implementation MUST NOT permit execution in a context where the trait contract prohibits it.
+
+For example, an interface intended for interrupt-safe operations cannot be implemented by a method that may block or suspend.
+
+---
+
+## 10. Associated types and associated constants
+
+### 10.1 Associated types
+
+Associated types allow an implementation to choose a type associated with a trait.
+
+```rust
+pub trait Iterator {
+    type Item;
+
+    fn next(&mut self) -> Option<Self::Item>;
+}
+```
+
+Each implementation determines the concrete associated type.
+
+### 10.2 Associated-type equality
+
+Generic bounds MAY constrain associated types to a specific type.
+
+The compiler MUST ensure that equality requirements are unambiguous.
+
+### 10.3 Associated-type defaults
+
+Whether associated types may have defaults remains an open question.
+
+If defaults are supported, the compiler MUST define override and compatibility behavior.
+
+### 10.4 Generic associated types
+
+A trait MAY potentially declare associated types with their own parameters.
+
+```rust
+pub trait Storage {
+    type View<'a>
+    where
+        Self: 'a;
+}
+```
+
+Generic associated types introduce interactions with higher-ranked lifetimes, borrowing, and trait resolution.
+
+Their exact supported scope remains open.
+
+### 10.5 Associated constants
+
+Associated constants MUST have deterministic values for a given implementation and compilation configuration.
+
+They MAY participate in const generic expressions only under explicitly supported evaluation rules.
+
+---
+
+## 11. Trait implementation coherence
+
+### 11.1 General requirement
+
+Trait resolution MUST be coherent.
+
+A given type and trait combination MUST have a uniquely determined implementation under the applicable coherence rules.
+
+### 11.2 Overlapping implementations
+
+The compiler MUST detect conflicting implementation declarations.
+
+Example:
+
+```rust
+impl<T> Processor for T {
+}
+
+impl Processor for RamStorage {
+}
+```
+
+If both apply to `RamStorage`, the compiler MUST apply a formally defined coherence rule rather than choosing an arbitrary implementation.
+
+### 11.3 Orphan restrictions
+
+The language MUST define which crate may implement a trait for a given type.
+
+The rule must account for ownership of:
+
+- the trait declaration;
+- the implementing type;
+- relevant generic parameters;
+- fundamental or specially designated types.
+
+This determines whether two independent dependency graphs can introduce conflicting implementations.
+
+### 11.4 Blanket implementations
+
+Blanket implementations MAY provide functionality to families of types.
+
+Their applicability MUST be formally constrained to prevent ambiguity.
+
+### 11.5 Specialization
+
+Specialization allows a more specific implementation to override a general implementation.
+
+If supported, it introduces additional complexity:
+
+- overlap detection;
+- specialization ordering;
+- downstream implementation stability;
+- method selection;
+- separate compilation;
+- coherence across dependency boundaries.
+
+The compiler MUST NOT perform implicit specialization.
+
+### 11.6 Implementation visibility
+
+The compiler MUST define the visibility and downstream availability of trait implementations.
+
+A private implementation MUST NOT accidentally become part of a public guarantee unless explicitly exposed through a suitable interface.
+
+### 11.7 Compilation-order independence
+
+Trait resolution MUST NOT depend on the order in which source files or dependencies are discovered.
+
+---
+
+## 12. Generic constraint resolution
+
+### 12.1 Constraint obligations
+
+Generic compilation creates proof obligations.
+
+Examples include:
+
+- whether a type implements a required trait;
+- whether an associated type satisfies an equality;
+- whether a lifetime outlives another lifetime;
+- whether a const expression is valid;
+- whether supertrait requirements are satisfied;
+- whether implementation coherence holds.
+
+The compiler MUST identify and resolve these obligations.
+
+### 12.2 Constraint solver
+
+The compiler MUST provide a deterministic trait and generic constraint resolution mechanism.
+
+The solver MUST support:
+
+- trait-bound lookup;
+- associated-type normalization;
+- supertrait expansion;
+- generic substitution;
+- lifetime-related obligations;
+- const-evaluation obligations;
+- implementation coherence checks;
+- ambiguity detection.
+
+### 12.3 Recursive obligations
+
+Recursive trait requirements MUST be handled through explicitly defined recursion and cycle rules.
+
+The solver MUST distinguish:
+
+- valid recursive relationships;
+- coinductive obligations, if supported;
+- unsatisfied obligations;
+- ambiguous cycles;
+- non-terminating resolution.
+
+### 12.4 Solver termination
+
+The compiler MUST define termination safeguards for generic resolution.
+
+It MUST NOT hang indefinitely when presented with pathological recursive bounds or implementation structures.
+
+A resource exhaustion or solver-depth failure MUST produce a diagnostic rather than an uncontrolled compiler failure.
+
+### 12.5 Ambiguous resolution
+
+If multiple valid implementations remain possible, the compiler MUST report ambiguity.
+
+It MUST NOT silently select an implementation based on declaration order.
+
+### 12.6 Error diagnostics
+
+Diagnostics SHOULD identify:
+
+- the failed generic obligation;
+- the relevant type arguments;
+- the required trait;
+- the available implementations;
+- the relevant source locations;
+- the dependency boundaries involved.
+
+---
+
+## 13. Static dispatch and monomorphization
+
+### 13.1 Static dispatch
+
+Generic functions and trait methods MAY use static dispatch.
+
+At compile time, the compiler resolves the concrete implementation and emits a direct call where applicable.
+
+Example:
+
+```rust
+pub fn clear<T: Clearable>(
+    value: &mut T,
+) {
+    value.clear();
+}
+```
+
+If `T` is a concrete type, the compiler can select its implementation during compilation.
+
+### 13.2 Monomorphization
+
+Monomorphization produces concrete instantiations of generic declarations.
+
+For example:
+
+```rust
+let a: u32 = identity::<u32>(10);
+let b: u64 = identity::<u64>(20);
+```
+
+The compiler may produce separate concrete implementations for the two instantiations.
+
+### 13.3 Code generation
+
+The compiler MUST define how generic declarations are lowered to LLVM IR.
+
+The implementation MUST preserve all type-system, ownership, effect, and safety guarantees.
+
+### 13.4 Code sharing
+
+The compiler MAY share generated code when concrete instantiations are proven to have compatible machine-level implementations.
+
+Code sharing MUST NOT merge distinct source-level type identities or invalidate type-specific semantics.
+
+### 13.5 Dead instantiations
+
+Unused generic instantiations SHOULD NOT be emitted unless required by explicit export, reflection, registration, or other language semantics.
+
+### 13.6 Recursive monomorphization
+
+Recursive generic instantiation MUST be detected.
+
+The compiler MUST reject infinitely expanding instantiation patterns.
+
+### 13.7 Code-size implications
+
+Monomorphization can increase code size.
+
+The compiler SHOULD provide tooling to inspect:
+
+- generated instantiation count;
+- per-instantiation code size;
+- repeated equivalent implementations;
+- monomorphization depth;
+- compile-time cost.
+
+Code-sharing optimization remains separate from language semantics.
+
+---
+
+## 14. Dynamic dispatch and trait objects
+
+### 14.1 General model
+
+Dynamic dispatch allows an implementation to be selected at runtime through an explicit interface representation.
+
+Candidate syntax:
+
+```rust
+let device: &dyn Device = &hardware;
+```
+
+The exact syntax and type semantics remain open.
+
+Dynamic dispatch MUST be explicit.
+
+A generic type MUST NOT silently become dynamically dispatched.
+
+### 14.2 Trait object representation
+
+A trait object requires sufficient runtime information to locate and invoke its implementation.
+
+A conventional representation may include:
+
+- a data pointer;
+- a vtable pointer.
+
+The exact representation is an implementation detail unless exposed through an explicit ABI.
+
+### 14.3 Vtable contents
+
+The compiler MUST define which operations a trait object may expose through its vtable.
+
+Potential entries include:
+
+- required trait methods;
+- default trait methods;
+- destruction functions;
+- size and alignment metadata;
+- other explicitly supported runtime operations.
+
+The vtable MUST preserve the method and object validity contracts.
+
+### 14.4 Object safety
+
+Not every trait can be represented as a dynamically dispatched trait object.
+
+The compiler MUST define object-safety restrictions.
+
+Potential restrictions include:
+
+- methods using unsupported generic parameters;
+- methods returning or accepting `Self` in incompatible positions;
+- associated types not fully specified;
+- methods requiring compile-time-only behavior;
+- unsupported higher-ranked lifetime relationships.
+
+### 14.5 Associated types in trait objects
+
+A trait object MUST resolve any associated types needed to establish a complete runtime interface.
+
+For example:
+
+```rust
+dyn Iterator<Item = u32>
+```
+
+The compiler MUST define whether all associated types must be specified explicitly or whether some can be fixed by other rules.
+
+### 14.6 Trait object lifetime
+
+A trait object MUST have a defined object lifetime.
+
+The lifetime MUST be enforced under TTH-004.
+
+The compiler MUST reject trait objects that can outlive their referenced data.
+
+### 14.7 Owned trait objects
+
+Owned dynamic trait objects require a defined ownership and destruction mechanism.
+
+The implementation MUST ensure that the concrete object is destroyed correctly.
+
+### 14.8 Dynamic allocation
+
+Dynamic dispatch MUST NOT inherently imply heap allocation.
+
+A borrowed trait object may use existing storage.
+
+An owned trait object may use stack, static, heap, or explicitly managed storage depending on the representation and ownership model.
+
+Allocation effects MUST be explicit under TTH-007.
+
+### 14.9 Dynamic dispatch overhead
+
+Dynamic dispatch introduces indirect calls and may restrict optimization.
+
+Tether SHOULD make dispatch boundaries inspectable.
+
+The compiler MUST NOT claim that dynamic dispatch has zero runtime cost.
+
+### 14.10 Trait object ABI
+
+The internal representation of trait objects MUST NOT automatically be considered a stable FFI ABI.
+
+Cross-language interfaces must follow TTH-011 or TTH-012 and use an explicitly defined representation.
+
+---
+
+## 15. Polymorphism model
+
+Tether MUST distinguish several forms of polymorphism.
+
+| Form | Mechanism | Selection |
+|---|---|---|
+| Parametric polymorphism | Generic declarations | Compile time |
+| Trait-based static polymorphism | Generic bounds and trait implementations | Compile time |
+| Dynamic polymorphism | Trait objects or explicit interface handles | Runtime |
+| Const-parametric polymorphism | Compile-time constant arguments | Compile time |
+| Lifetime-parametric relationships | Lifetime parameters and bounds | Compile time |
+| Effect polymorphism | Explicit effect parameters, if supported | Compile time |
+
+The compiler MUST NOT conflate static polymorphism with subtype inheritance.
+
+### 15.1 No implicit virtual dispatch
+
+A trait implementation MUST NOT cause dynamic dispatch unless the call uses an explicitly dynamic interface.
+
+### 15.2 No implicit boxing
+
+Converting a concrete value into a dynamically dispatched interface MUST NOT silently allocate or transfer ownership.
+
+Any storage conversion MUST have explicit semantics.
+
+### 15.3 Representation transparency
+
+Generic and trait-based abstractions MUST NOT alter a type's representation unless the language semantics explicitly require it.
+
+---
+
+## 16. Generic interaction with ownership and borrowing
+
+### 16.1 Ownership preservation
+
+Generic declarations MUST preserve TTH-004 ownership rules for every valid instantiation.
+
+The generic implementation MUST NOT assume ownership properties that are not established by its constraints.
+
+### 16.2 Borrowing
+
+Generic functions MAY accept borrowed parameters.
+
+```rust
+pub fn inspect<T: Inspectable>(
+    value: &T,
+) {
+}
+```
+
+The borrow MUST obey the lifetime and aliasing constraints of the concrete type.
+
+### 16.3 Mutable access
+
+A generic bound permitting mutation MUST NOT bypass exclusive-access requirements.
+
+The compiler MUST reject operations that violate borrowing rules regardless of the concrete implementation.
+
+### 16.4 Drop behavior
+
+Generic types may contain values with different destruction behavior.
+
+The compiler MUST instantiate and validate destruction semantics for each concrete type.
+
+Destructor effects MUST obey TTH-007 and TTH-009.
+
+### 16.5 Generic raw pointers
+
+Generic abstractions involving raw pointers MUST retain pointer provenance, initialization, alignment, and lifetime requirements.
+
+Generic code MUST NOT treat all pointer parameters as universally valid references.
+
+### 16.6 Pinning
+
+Generic abstractions involving pinned values MUST preserve the pinning contract for every permitted instantiation.
+
+Moving a generic value MUST remain subject to its established type and ownership constraints.
+
+---
+
+## 17. Generic interaction with effects and execution contexts
+
+### 17.1 Effect preservation
+
+A generic function's effect declaration MUST account for the effects of its implementation and all valid operations permitted by its constraints.
+
+### 17.2 Trait method effects
+
+Trait methods MUST declare their effects.
+
+Implementations MUST satisfy the trait's effect contract.
+
+An implementation MUST NOT introduce undeclared effects merely because it is selected through generic resolution.
+
+### 17.3 Effect polymorphism
+
+Tether MAY support explicitly parameterized effects.
+
+Conceptual example:
+
+```rust
+pub fn execute<T, Effects>(
+    value: &mut T,
+)
+where
+    T: Processor<Effects = Effects>,
+{
+}
+```
+
+The actual effect parameter syntax and semantics MUST follow TTH-007.
+
+### 17.4 Execution-context compatibility
+
+Generic code MUST be valid for the execution contexts in which it may be called.
+
+A trait method requiring task context MUST NOT be callable from NMI context merely because a concrete type implements the trait.
+
+### 17.5 Bounded resource contracts
+
+Trait methods may have resource requirements.
+
+If resource contracts are supported, generic implementations MUST satisfy the declared requirements for every accepted instantiation.
+
+---
+
+## 18. Unsafe traits and unsafe implementations
+
+### 18.1 Unsafe traits
+
+Some traits describe properties that ordinary type checking cannot establish.
+
+Examples include:
+
+- thread-transfer safety;
+- shared-reference safety;
+- specific memory-layout guarantees;
+- hardware access requirements;
+- custom allocator contracts;
+- synchronization protocols.
+
+Such traits MAY be declared unsafe.
+
+```rust
+pub unsafe trait DeviceSafe {
+}
+```
+
+### 18.2 Unsafe implementations
+
+Implementing an unsafe trait requires satisfying its complete safety contract.
+
+```rust
+unsafe impl DeviceSafe for DeviceBuffer {
+}
+```
+
+The compiler MUST distinguish unsafe trait implementation from ordinary implementation.
+
+### 18.3 Safety contracts
+
+Unsafe trait definitions MUST specify:
+
+- required invariants;
+- implementation preconditions;
+- implementation postconditions;
+- ownership requirements;
+- lifetime requirements;
+- concurrency requirements;
+- memory representation requirements;
+- permitted effects and execution contexts.
+
+### 18.4 Generic unsafe bounds
+
+A generic function requiring an unsafe trait MAY rely only on the guarantees explicitly provided by that trait's verified contract.
+
+### 18.5 Verification
+
+Unsafe implementation correctness MUST remain subject to TTH-010.
+
+The existence of an unsafe trait implementation MUST NOT be treated as proof of safety by itself.
+
+---
+
+## 19. Auto traits and automatically derived properties
+
+### 19.1 General model
+
+An auto trait describes a property that may be automatically established for a type based on its components and declared rules.
+
+Candidate properties include:
+
+- transferable between execution contexts;
+- safely shareable between execution contexts;
+- structurally immutable;
+- eligible for specific representation or optimization guarantees.
+
+Rust's `Send` and `Sync` provide examples of this category.
+
+### 19.2 Auto-trait derivation
+
+If supported, auto-trait implementation MUST use explicitly defined structural rules.
+
+The compiler MUST account for:
+
+- every relevant field;
+- generic arguments;
+- pointer categories;
+- ownership wrappers;
+- unsafe representations;
+- external type contracts.
+
+### 19.3 Negative implementations
+
+The language MUST define whether a type can explicitly reject an automatically derived property.
+
+### 19.4 Foreign types
+
+An imported foreign type MUST NOT automatically receive a safety property without an adequate external contract.
+
+### 19.5 Soundness
+
+An incorrectly derived auto trait can invalidate memory or concurrency guarantees.
+
+The compiler MUST treat auto-trait derivation as part of the trusted type-system implementation.
+
+---
+
+## 20. Separate compilation and generic implementation distribution
+
+### 20.1 Generic implementation visibility
+
+Generic declarations commonly require implementation information during downstream compilation.
+
+The compiler MUST define how generic bodies become available to dependent crates.
+
+### 20.2 Interface metadata
+
+TMI from TTH-013 MUST represent generic declarations sufficiently to support dependent compilation.
+
+The metadata MUST preserve:
+
+- generic parameters;
+- parameter kinds;
+- trait bounds;
+- associated-type relationships;
+- const constraints;
+- effect constraints;
+- lifetime requirements;
+- implementation visibility;
+- relevant safety contracts.
+
+### 20.3 Generic body distribution
+
+The compiler MUST define whether generic bodies are distributed as:
+
+- source;
+- typed intermediate representation;
+- compiler-specific intermediate metadata;
+- an alternative validated representation.
+
+The selected mechanism MUST preserve diagnostics and implementation correctness.
+
+### 20.4 Cross-crate trait resolution
+
+The compiler MUST resolve implementations across crate boundaries under the coherence rules.
+
+It MUST NOT depend on implementation discovery order.
+
+### 20.5 Metadata compatibility
+
+Generic interface metadata MUST be versioned and validated.
+
+An incompatible metadata format MUST be rejected rather than misinterpreted.
+
+### 20.6 Code generation boundary
+
+The language MUST define which generic instantiations are generated by the defining crate and which are generated by downstream crates.
+
+This decision affects compilation time, binary size, visibility, and distribution.
+
+---
+
+## 21. Compilation and LLVM lowering
+
+### 21.1 Frontend responsibility
+
+Tether's frontend owns:
+
+- generic parameter validation;
+- trait declarations;
+- implementation resolution;
+- coherence;
+- associated-type normalization;
+- object-safety checking;
+- lifetime checking;
+- ownership validation;
+- effect validation;
+- unsafe contract validation.
+
+### 21.2 LLVM responsibility
+
+LLVM owns:
+
+- IR optimization;
+- target lowering;
+- instruction selection;
+- register allocation;
+- machine-code generation;
+- supported backend-level code specialization and optimization.
+
+Tether MUST NOT implement a competing backend optimization framework.
+
+### 21.3 Monomorphization lowering
+
+The frontend or an explicitly designated Tether compilation stage MUST produce concrete representations for generic declarations requiring static code generation.
+
+### 21.4 Dynamic dispatch lowering
+
+Dynamic dispatch MAY lower to indirect calls and implementation tables.
+
+The lowering MUST preserve object lifetime, ownership, and method contracts.
+
+### 21.5 Generic metadata
+
+Compiler metadata MUST NOT become an unverified mechanism for bypassing source-level type checks.
+
+### 21.6 Optimization independence
+
+Safety and correctness MUST remain invariant across optimization levels.
+
+A program that is valid under one optimization level MUST NOT become memory-unsafe under another.
+
+---
+
+## 22. Diagnostics and tooling
+
+The compiler SHOULD provide diagnostics and inspection tools for:
+
+- generic parameter declarations;
+- concrete instantiation lists;
+- failed trait bounds;
+- associated-type mismatches;
+- ambiguous implementations;
+- overlapping implementations;
+- orphan-rule violations;
+- specialization conflicts;
+- recursive instantiation;
+- constraint solver recursion;
+- unsupported trait objects;
+- object-safety failures;
+- generic code size;
+- dispatch mechanism selection;
+- generated vtables;
+- generic compilation metadata.
+
+Developers SHOULD be able to inspect whether a call uses:
+
+- direct static dispatch;
+- monomorphized generic code;
+- a concrete function pointer;
+- dynamic trait-object dispatch;
+- another explicitly defined mechanism.
+
+The tooling SHOULD identify allocation and effects introduced by abstraction boundaries.
+
+---
+
+## 23. Formal invariants
+
+| ID | Invariant | Requirement |
+|---|---|---|
+| `TTH-GEN-INV-001` | Explicit Parameters | Generic parameters have explicit declarations |
+| `TTH-GEN-INV-002` | Explicit Arguments | Generic arguments obey Tether's explicit-type policy |
+| `TTH-GEN-INV-003` | Parameter Kind Safety | Type, const, and lifetime arguments cannot be confused |
+| `TTH-GEN-INV-004` | Generic Type Validity | Every concrete instantiation satisfies type-system rules |
+| `TTH-GEN-INV-005` | Generic Layout Validity | Representation rules hold for every permitted instantiation |
+| `TTH-GEN-INV-006` | Trait Contract Validity | Implementations satisfy declared trait requirements |
+| `TTH-GEN-INV-007` | Method Compatibility | Implemented methods preserve required signatures and contracts |
+| `TTH-GEN-INV-008` | Bound Satisfaction | Every generic obligation is satisfied |
+| `TTH-GEN-INV-009` | Associated-Type Consistency | Associated-type equalities are valid |
+| `TTH-GEN-INV-010` | Supertrait Closure | All transitive supertrait obligations are satisfied |
+| `TTH-GEN-INV-011` | Coherence | Trait resolution produces no conflicting implementation |
+| `TTH-GEN-INV-012` | Orphan Compliance | Implementations obey crate ownership restrictions |
+| `TTH-GEN-INV-013` | Resolution Determinism | Trait selection does not depend on declaration order |
+| `TTH-GEN-INV-014` | Solver Termination | Constraint resolution terminates or reports a defined failure |
+| `TTH-GEN-INV-015` | Ambiguity Rejection | Ambiguous implementations are not silently selected |
+| `TTH-GEN-INV-016` | Monomorphization Validity | Concrete generic instantiations preserve source semantics |
+| `TTH-GEN-INV-017` | Recursive Instantiation Safety | Infinite generic expansion is detected |
+| `TTH-GEN-INV-018` | Static Dispatch Explicitness | Static dispatch is selected according to defined compile-time rules |
+| `TTH-GEN-INV-019` | Dynamic Dispatch Explicitness | Dynamic dispatch is never silently introduced |
+| `TTH-GEN-INV-020` | Object Lifetime Safety | Dynamic trait objects cannot outlive their referenced data |
+| `TTH-GEN-INV-021` | Vtable Correctness | Dynamic interfaces invoke valid implementations |
+| `TTH-GEN-INV-022` | Object-Safety Enforcement | Only valid traits can form supported trait objects |
+| `TTH-GEN-INV-023` | Ownership Preservation | Generic abstractions preserve ownership requirements |
+| `TTH-GEN-INV-024` | Borrowing Preservation | Generic abstractions preserve aliasing and lifetime requirements |
+| `TTH-GEN-INV-025` | Destructor Correctness | Generic values are destroyed according to their concrete type semantics |
+| `TTH-GEN-INV-026` | Effect Preservation | Generic and trait-based calls preserve declared effects |
+| `TTH-GEN-INV-027` | Context Preservation | Generic calls obey execution-context restrictions |
+| `TTH-GEN-INV-028` | Unsafe Trait Soundness | Unsafe implementations satisfy their declared safety contracts |
+| `TTH-GEN-INV-029` | Auto-Trait Soundness | Automatic property derivation cannot establish invalid guarantees |
+| `TTH-GEN-INV-030` | Interface Metadata Integrity | Generic metadata preserves all required constraints |
+| `TTH-GEN-INV-031` | Separate Compilation Correctness | Cross-crate generic resolution preserves interface semantics |
+| `TTH-GEN-INV-032` | Backend Preservation | LLVM lowering preserves generic and trait semantics |
+| `TTH-GEN-INV-033` | Optimization Independence | Optimizations cannot invalidate generic safety guarantees |
+| `TTH-GEN-INV-034` | Resource Transparency | Generic abstraction cannot silently introduce allocation or additional effects |
+
+---
+
+## 24. Required testing
+
+The compiler and standard library MUST test the following.
+
+| Test ID | Test area |
+|---|---|
+| `TTH-GEN-001` | Generic function declarations |
+| `TTH-GEN-002` | Explicit generic argument validation |
+| `TTH-GEN-003` | Generic parameter kind validation |
+| `TTH-GEN-004` | Generic parameter scoping |
+| `TTH-GEN-005` | Duplicate generic parameters |
+| `TTH-GEN-006` | Unused generic parameters |
+| `TTH-GEN-007` | Generic method declarations |
+| `TTH-GEN-008` | Generic function pointers |
+| `TTH-GEN-009` | Generic structure instantiation |
+| `TTH-GEN-010` | Generic enumeration instantiation |
+| `TTH-GEN-011` | Generic union validation |
+| `TTH-GEN-012` | Generic aliases |
+| `TTH-GEN-013` | Recursive generic types |
+| `TTH-GEN-014` | Generic type layout |
+| `TTH-GEN-015` | Generic representation attributes |
+| `TTH-GEN-016` | Const generic declarations |
+| `TTH-GEN-017` | Const generic type checking |
+| `TTH-GEN-018` | Const expression evaluation |
+| `TTH-GEN-019` | Const arithmetic overflow |
+| `TTH-GEN-020` | Const argument equality |
+| `TTH-GEN-021` | Const generic constraints |
+| `TTH-GEN-022` | Trait declarations |
+| `TTH-GEN-023` | Required trait methods |
+| `TTH-GEN-024` | Default trait methods |
+| `TTH-GEN-025` | Associated types |
+| `TTH-GEN-026` | Associated constants |
+| `TTH-GEN-027` | Supertrait validation |
+| `TTH-GEN-028` | Trait visibility |
+| `TTH-GEN-029` | Trait implementation completeness |
+| `TTH-GEN-030` | Trait method signature matching |
+| `TTH-GEN-031` | Inherent implementations |
+| `TTH-GEN-032` | Conditional implementations |
+| `TTH-GEN-033` | Multiple implementation detection |
+| `TTH-GEN-034` | Negative implementation behavior |
+| `TTH-GEN-035` | Basic trait bounds |
+| `TTH-GEN-036` | Multiple trait bounds |
+| `TTH-GEN-037` | Where-clause resolution |
+| `TTH-GEN-038` | Associated-type equality constraints |
+| `TTH-GEN-039` | Lifetime-bound validation |
+| `TTH-GEN-040` | Effect-bound validation |
+| `TTH-GEN-041` | Execution-context constraints |
+| `TTH-GEN-042` | Trait implementation coherence |
+| `TTH-GEN-043` | Overlapping implementations |
+| `TTH-GEN-044` | Orphan-rule enforcement |
+| `TTH-GEN-045` | Blanket implementation resolution |
+| `TTH-GEN-046` | Specialization conflict detection |
+| `TTH-GEN-047` | Trait solver recursion |
+| `TTH-GEN-048` | Trait solver termination |
+| `TTH-GEN-049` | Trait resolution ambiguity |
+| `TTH-GEN-050` | Recursive supertrait rejection |
+| `TTH-GEN-051` | Static dispatch correctness |
+| `TTH-GEN-052` | Monomorphization correctness |
+| `TTH-GEN-053` | Monomorphization recursion |
+| `TTH-GEN-054` | Monomorphization code sharing |
+| `TTH-GEN-055` | Unused instantiation elimination |
+| `TTH-GEN-056` | Generic code-size accounting |
+| `TTH-GEN-057` | Dynamic trait object construction |
+| `TTH-GEN-058` | Trait object representation |
+| `TTH-GEN-059` | Vtable generation |
+| `TTH-GEN-060` | Vtable method dispatch |
+| `TTH-GEN-061` | Object-safety validation |
+| `TTH-GEN-062` | Associated types in trait objects |
+| `TTH-GEN-063` | Trait object lifetime enforcement |
+| `TTH-GEN-064` | Owned trait object destruction |
+| `TTH-GEN-065` | Trait object allocation behavior |
+| `TTH-GEN-066` | Generic ownership preservation |
+| `TTH-GEN-067` | Generic borrowing preservation |
+| `TTH-GEN-068` | Generic destructor correctness |
+| `TTH-GEN-069` | Generic pointer validity |
+| `TTH-GEN-070` | Generic pinning preservation |
+| `TTH-GEN-071` | Trait method effect compatibility |
+| `TTH-GEN-072` | Generic context restriction enforcement |
+| `TTH-GEN-073` | Unsafe trait declaration |
+| `TTH-GEN-074` | Unsafe implementation validation |
+| `TTH-GEN-075` | Auto-trait derivation |
+| `TTH-GEN-076` | Negative auto-trait implementation |
+| `TTH-GEN-077` | Foreign type auto-trait restrictions |
+| `TTH-GEN-078` | Generic interface metadata generation |
+| `TTH-GEN-079` | Generic interface metadata validation |
+| `TTH-GEN-080` | Cross-crate generic instantiation |
+| `TTH-GEN-081` | Cross-crate trait implementation resolution |
+| `TTH-GEN-082` | Cross-crate coherence |
+| `TTH-GEN-083` | Generic body distribution |
+| `TTH-GEN-084` | Generic metadata version compatibility |
+| `TTH-GEN-085` | LLVM generic lowering |
+| `TTH-GEN-086` | LLVM static dispatch lowering |
+| `TTH-GEN-087` | LLVM dynamic dispatch lowering |
+| `TTH-GEN-088` | Optimization-level semantic equivalence |
+| `TTH-GEN-089` | Generic allocation-effect enforcement |
+| `TTH-GEN-090` | Generic verification-contract propagation |
+
+Testing SHOULD include adversarial generic programs designed to trigger:
+
+- deeply recursive trait bounds;
+- pathological associated-type normalization;
+- large overlapping implementation sets;
+- excessive monomorphization;
+- recursive const expressions;
+- large numbers of generic instantiations;
+- complex cross-crate trait resolution;
+- ambiguous object-safety conditions.
+
+The compiler MUST fail predictably within its defined resource limits.
+
+---
+
+## 25. Open design questions
+
+These questions remain unresolved.
+
+### Generic parameter system
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-014-OQ-001` | Which generic parameter categories should the language support: types, consts, lifetimes, effects, or additional compile-time parameters? | Establishes the full expressive scope of generics |
+| `TTH-014-OQ-002` | Must every generic argument always be written explicitly, or can a narrowly defined form of generic argument elision exist without introducing type inference? | Determines call-site verbosity and language consistency |
+| `TTH-014-OQ-003` | Should generic parameters support named arguments? | Affects readability and parameter ordering |
+| `TTH-014-OQ-004` | Should default generic arguments be supported? | Affects abstraction ergonomics and compatibility |
+| `TTH-014-OQ-005` | Should generic parameter shadowing be prohibited? | Affects name resolution and diagnostics |
+| `TTH-014-OQ-006` | Should generic closures and generic function values be supported directly? | Determines higher-order generic capabilities |
+| `TTH-014-OQ-007` | Which const parameter types and compile-time expressions should be legal? | Determines const-generic expressiveness and solver complexity |
+| `TTH-014-OQ-008` | Should generic constraints support arbitrary compile-time predicates or only a restricted decidable expression language? | Determines verification and termination complexity |
+| `TTH-014-OQ-009` | Should generic type parameter ordering be fixed, or should declarations support named argument binding? | Affects interface stability |
+
+### Trait system
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-014-OQ-010` | Should traits support default method implementations? | Determines the expressiveness of reusable behavioral contracts |
+| `TTH-014-OQ-011` | Should associated types have default definitions? | Affects implementation compatibility and API evolution |
+| `TTH-014-OQ-012` | Should generic associated types be fully supported? | Affects advanced borrowing and abstraction patterns |
+| `TTH-014-OQ-013` | Should associated constants participate in generic const expressions? | Connects traits with compile-time computation |
+| `TTH-014-OQ-014` | Should trait methods support overloads with identical names but different signatures? | Affects name resolution and method selection |
+| `TTH-014-OQ-015` | Should inherent methods be allowed for types defined in other crates? | Affects encapsulation and API extension |
+| `TTH-014-OQ-016` | Should trait aliases exist? | Determines support for reusable compound constraints |
+| `TTH-014-OQ-017` | Should traits support explicit implementation requirements beyond method signatures, such as algebraic laws? | Connects trait contracts with formal verification |
+| `TTH-014-OQ-018` | Should traits support static methods without a `Self` receiver? | Affects type-level factories and construction contracts |
+| `TTH-014-OQ-019` | Should trait inheritance be restricted to supertrait composition, or should a broader interface inheritance mechanism exist? | Determines the relationship between traits and subtype-like abstraction |
+
+### Coherence and constraint resolution
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-014-OQ-020` | What exact orphan rule should govern trait implementations across crates? | Determines global implementation coherence |
+| `TTH-014-OQ-021` | Should overlapping trait implementations be prohibited universally? | Affects consistency and specialization |
+| `TTH-014-OQ-022` | Should specialization be supported at all? | Determines whether more-specific implementations can override general ones |
+| `TTH-014-OQ-023` | Should negative trait implementations be supported? | Enables explicit exclusion of capabilities |
+| `TTH-014-OQ-024` | Should the solver use a deliberately restricted, terminating trait logic or support more expressive recursive resolution? | Determines solver complexity and predictability |
+| `TTH-014-OQ-025` | Which trait-resolution failure conditions should be compile-time errors versus resource-limit diagnostics? | Determines compiler failure semantics |
+| `TTH-014-OQ-026` | Should coinductive trait resolution be supported? | Affects recursive types and structural capabilities |
+| `TTH-014-OQ-027` | Should trait implementation selection be globally coherent across all dependency instances or scoped to explicit dependency contexts? | Affects compilation isolation and implementation visibility |
+
+### Dispatch and representation
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-014-OQ-028` | Should static dispatch and monomorphization be the exclusive default for generic calls? | Determines the default execution model |
+| `TTH-014-OQ-029` | Should dynamic dispatch use built-in trait objects, explicit interface handles, or both? | Determines runtime polymorphism architecture |
+| `TTH-014-OQ-030` | What exact object-safety restrictions should apply? | Determines which traits can become dynamic interfaces |
+| `TTH-014-OQ-031` | Should trait objects support owned, borrowed, mutable, and shared forms? | Determines ownership and aliasing capabilities |
+| `TTH-014-OQ-032` | Should trait object storage support unsized values and custom allocation strategies? | Affects memory management and dynamic object construction |
+| `TTH-014-OQ-033` | Should trait object vtable representation remain entirely compiler-private? | Affects FFI and ABI exposure |
+| `TTH-014-OQ-034` | Should dynamic dispatch support multiple traits on one object? | Affects interface composition and vtable design |
+| `TTH-014-OQ-035` | Should the compiler support devirtualization when concrete implementations become statically known? | Affects optimization opportunities |
+| `TTH-014-OQ-036` | Should monomorphization be unconditional, or should code-sharing mechanisms be part of the language implementation contract? | Affects compile time and executable size |
+
+### Safety, effects, and formal verification
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-014-OQ-037` | Should unsafe traits require machine-readable safety contracts? | Determines the auditability of unsafe abstractions |
+| `TTH-014-OQ-038` | Should auto traits be a built-in language facility or ordinary compiler-recognized traits? | Determines how structural properties are represented |
+| `TTH-014-OQ-039` | Which properties should support automatic derivation? | Affects safety and concurrency guarantees |
+| `TTH-014-OQ-040` | Should negative auto-trait implementations be permitted? | Enables explicit restrictions on derived properties |
+| `TTH-014-OQ-041` | Should generic bounds be allowed to require formal proofs of behavioral properties? | Connects generic contracts with TTH-006 |
+| `TTH-014-OQ-042` | Should trait method contracts support preconditions, postconditions, and invariants inherited by implementations? | Determines behavioral substitutability |
+| `TTH-014-OQ-043` | How should effect polymorphism interact with generic trait bounds? | Determines whether effects can be abstracted without becoming implicit |
+| `TTH-014-OQ-044` | Should real-time resource bounds be expressible as generic constraints? | Enables compile-time verification of bounded generic components |
+| `TTH-014-OQ-045` | Should generic abstractions be permitted to encapsulate unsafe implementations while exposing safe traits? | Determines the boundary between abstraction and trusted code |
+
+### Compilation and distribution
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-014-OQ-046` | Should generic implementation bodies be distributed as source, typed IR, or another compiler artifact? | Determines separate-compilation and distribution architecture |
+| `TTH-014-OQ-047` | Should generic instantiations be emitted by the defining crate, consuming crate, or through a hybrid mechanism? | Affects compile time, code ownership, and library distribution |
+| `TTH-014-OQ-048` | Should public trait implementations be embedded in TMI or separately represented? | Affects trait discovery and interface compatibility |
+| `TTH-014-OQ-049` | Should the compiler support explicit specialization export and precompiled generic instantiations? | Affects binary size and compilation time |
+| `TTH-014-OQ-050` | Should generic and trait metadata have a compatibility guarantee across compiler releases? | Determines long-term binary and package distribution |
+| `TTH-014-OQ-051` | Should users be able to explicitly request monomorphization of a generic declaration? | Enables control over code generation and exported symbols |
+| `TTH-014-OQ-052` | Should generic compilation have user-configurable resource limits? | Protects the compiler and build environment from pathological instantiation |
+| `TTH-014-OQ-053` | Should generic dispatch and code-size decisions be exposed through compiler reports? | Enables performance and resource auditing |
+
+---
+
+## 26. Completion criteria
+
+TTH-014 is ready for implementation planning when:
+
+1. Generic parameter categories and argument syntax are finalized.
+2. Generic type and function semantics are specified.
+3. Const generic expression capabilities are defined.
+4. Trait declaration and implementation rules are complete.
+5. Associated types and constants have formal semantics.
+6. Trait bounds and constraint resolution are specified.
+7. Coherence and orphan rules are established.
+8. Specialization and negative implementation behavior are decided.
+9. Static dispatch and monomorphization semantics are complete.
+10. Dynamic trait object representation and lifetime rules are specified.
+11. Generic ownership, lifetime, and effect behavior is established.
+12. Unsafe trait and auto-trait semantics are defined.
+13. Cross-crate generic metadata is specified.
+14. LLVM lowering responsibilities are established.
+15. All invariants have corresponding compiler tests.
+
+# TTH-015: Operators, Overloading, and Conversion Semantics
+
+**Specification ID:** `TTH-015`  
+**Title:** Operators, Overloading, and Conversion Semantics  
+**Status:** Proposed, awaiting design-question resolution  
+**Dependencies:** TTH-001 through TTH-014  
+**Primary concern:** Define the semantics of built-in operators, user-defined operator overloading, value conversions, explicit casts, coercions, and representation reinterpretation.
+
+---
+
+## 1. Design objectives
+
+Tether requires an operator and conversion system suitable for high-performance systems programming, numerical computation, hardware interaction, and strongly constrained abstractions.
+
+Operators must remain predictable and must not become a mechanism for hiding expensive operations, unsafe behavior, or undeclared effects.
+
+The language MUST define:
+
+1. Built-in arithmetic and logical operators.
+2. Bitwise and comparison operators.
+3. Unary and binary operator semantics.
+4. Assignment and compound-assignment semantics.
+5. Operator precedence and associativity.
+6. Operator overloading through explicitly defined contracts.
+7. Generic operator constraints.
+8. Numeric conversion rules.
+9. Explicit and fallible conversions.
+10. Implicit coercion rules, if supported.
+11. Pointer and address conversions.
+12. Representation reinterpretation.
+13. Enumeration conversion and discriminant validation.
+14. Constant evaluation of operators and conversions.
+15. Interaction with ownership, borrowing, effects, and execution contexts.
+16. Interaction with LLVM optimization and machine-level arithmetic.
+17. Deterministic behavior across supported targets.
+
+**Fundamental principle:** An operator MUST have defined semantics independent of the programmer's expectations about a particular processor, compiler optimization, or underlying machine instruction.
+
+A conversion MUST make its validity, information loss, and representation effects explicit.
+
+An overloaded operator MUST NOT silently bypass the language's type, ownership, effect, safety, or execution-context rules.
+
+## 2. Terminology
+
+| Term | Definition |
+|---|---|
+| Built-in operator | An operator whose semantics are defined directly by Tether |
+| Overloaded operator | An operator whose operation is implemented through an explicitly permitted trait contract |
+| Operator expression | An expression containing one or more operators |
+| Operand | A value supplied to an operator |
+| Result type | The type produced by an operator |
+| Conversion | A defined transformation from one type or representation to another |
+| Coercion | An implicit conversion permitted by a specific language rule |
+| Cast | An explicit conversion expression |
+| Numeric conversion | Conversion between numeric types |
+| Narrowing conversion | Conversion that may discard representable information |
+| Widening conversion | Conversion into a representation with a larger representable range or precision |
+| Checked arithmetic | Arithmetic that reports an invalid or overflowing operation |
+| Wrapping arithmetic | Arithmetic performed modulo a defined integer range |
+| Saturating arithmetic | Arithmetic clamped to a representable boundary |
+| Representation reinterpretation | Treating existing bits as another representation without ordinary value conversion |
+| Provenance | The authority and origin information associated with a pointer |
+| Operator contract | The trait or built-in semantic rule governing an operator |
+
+The compiler MUST distinguish value conversion from representation reinterpretation.
+
+A numerically equivalent value and an identical bit pattern are not interchangeable concepts.
+
+---
+
+## 3. Operator categories
+
+Tether defines the following operator categories.
+
+### 3.1 Arithmetic
+
+Candidate operators:
+
+| Operator | Operation |
+|---|---|
+| `+` | Addition |
+| `-` | Subtraction |
+| `*` | Multiplication |
+| `/` | Division |
+| `%` | Remainder |
+| `-x` | Unary negation |
+| `+x` | Unary positive operation |
+
+Arithmetic operators operate on compatible numeric operands or user-defined types satisfying the applicable operator contract.
+
+### 3.2 Bitwise
+
+| Operator | Operation |
+|---|---|
+| `&` | Bitwise AND |
+| `|` | Bitwise OR |
+| `^` | Bitwise XOR |
+| `!` | Bitwise complement or logical negation, depending on operand type |
+| `<<` | Left shift |
+| `>>` | Right shift |
+
+The language MUST distinguish logical negation from bitwise complement through operand typing and defined operator semantics.
+
+### 3.3 Comparison
+
+| Operator | Operation |
+|---|---|
+| `==` | Equality |
+| `!=` | Inequality |
+| `<` | Less than |
+| `<=` | Less than or equal |
+| `>` | Greater than |
+| `>=` | Greater than or equal |
+
+Comparison operators MUST produce an explicitly defined Boolean result type unless a separately specified comparison facility is introduced.
+
+### 3.4 Logical
+
+| Operator | Operation |
+|---|---|
+| `&&` | Logical conjunction |
+| `||` | Logical disjunction |
+| `!` | Logical negation |
+
+Logical operators MUST have defined evaluation and short-circuit behavior.
+
+### 3.5 Assignment
+
+| Operator | Operation |
+|---|---|
+| `=` | Assignment |
+| `+=` | Addition assignment |
+| `-=` | Subtraction assignment |
+| `*=` | Multiplication assignment |
+| `/=` | Division assignment |
+| `%=` | Remainder assignment |
+| `&=` | Bitwise AND assignment |
+| `|=` | Bitwise OR assignment |
+| `^=` | Bitwise XOR assignment |
+| `<<=` | Left-shift assignment |
+| `>>=` | Right-shift assignment |
+
+Assignment semantics integrate with TTH-004 and TTH-007.
+
+### 3.6 Access and indirect operations
+
+The following operators or syntactic forms have special semantics:
+
+- `[]` indexing;
+- `*` dereference;
+- `&` borrowing;
+- `&mut` mutable borrowing;
+- `()` invocation;
+- `?` error propagation;
+- `as` explicit casting;
+- `.` member access.
+
+They MUST NOT automatically be treated as ordinary arithmetic operators.
+
+Their semantics are governed by the relevant language specifications.
+
+---
+
+## 4. Built-in arithmetic semantics
+
+### 4.1 Numeric categories
+
+Tether MUST distinguish at least:
+
+- signed integer types;
+- unsigned integer types;
+- floating-point types;
+- pointer-sized integer types;
+- explicitly defined extended numeric types, if supported.
+
+Each category MUST have defined arithmetic behavior.
+
+### 4.2 Operand compatibility
+
+Built-in arithmetic MUST require compatible operand types.
+
+Tether MUST NOT silently convert operands merely because their values appear numerically compatible.
+
+Example:
+
+```rust
+let left: u32 = 10;
+let right: u64 = 20;
+
+let result: u64 = left + right;
+```
+
+The expression above MUST be rejected unless an explicit conversion or a specifically authorized coercion makes the operands compatible.
+
+### 4.3 Integer arithmetic
+
+Integer operations MUST have precisely defined behavior for:
+
+- addition;
+- subtraction;
+- multiplication;
+- division;
+- remainder;
+- negation.
+
+The language MUST specify the behavior of every operation whose mathematical result is outside the destination type's representable range.
+
+Integer overflow MUST NOT be left to accidental backend behavior.
+
+### 4.4 Overflow policies
+
+Candidate overflow policies include:
+
+- trap or panic;
+- checked result;
+- wrapping arithmetic;
+- saturating arithmetic;
+- compile-time rejection for constant expressions.
+
+The final language semantics MUST define the default behavior and the availability of alternative operations.
+
+### 4.5 Wrapping arithmetic
+
+Wrapping operations perform arithmetic modulo the defined integer width.
+
+For an unsigned \(n\)-bit integer:
+
+\[
+a + b \pmod {2^n}
+\]
+
+The operation MUST produce the mathematically defined modular result.
+
+Signed wrapping behavior MUST also be defined independently of the host compiler's assumptions.
+
+### 4.6 Checked arithmetic
+
+Checked arithmetic MUST report whether the mathematical operation produced a representable result.
+
+A conceptual interface is:
+
+```rust
+let result: Option<u32> = checked_add(left, right);
+```
+
+The actual API may instead use a dedicated result structure.
+
+A failed checked operation MUST NOT silently produce a truncated or wrapped value.
+
+### 4.7 Saturating arithmetic
+
+Saturating operations clamp values at the representable boundaries.
+
+For example:
+
+```rust
+let result: u8 = saturating_add(250, 20);
+```
+
+The resulting value is the maximum representable `u8`.
+
+The exact signed and unsigned behavior MUST be defined.
+
+### 4.8 Division
+
+Integer division MUST specify:
+
+- division by zero;
+- negative operand behavior;
+- quotient rounding;
+- signed minimum divided by negative one;
+- remainder sign and magnitude.
+
+The implementation MUST NOT inherit unspecified processor behavior.
+
+### 4.9 Remainder
+
+Remainder semantics MUST be consistent with the language's integer division rule.
+
+For every permitted operation, the relationship between quotient, remainder, and operands MUST be formally defined.
+
+### 4.10 Unary negation
+
+Unary negation MUST define behavior for the minimum representable signed value.
+
+For a signed integer type, its most-negative value may not have a positive counterpart in the same type.
+
+This case MUST follow the selected overflow policy.
+
+### 4.11 Floating-point arithmetic
+
+Floating-point operations MUST follow a defined floating-point semantic model.
+
+The language MUST specify behavior involving:
+
+- NaN;
+- positive and negative infinity;
+- positive and negative zero;
+- subnormal values;
+- rounding;
+- overflow;
+- underflow;
+- invalid operations;
+- division by zero.
+
+The compiler MUST NOT assume that ordinary real-number algebraic identities always hold for floating-point operations.
+
+### 4.12 Floating-point environment
+
+The language MUST define whether floating-point rounding modes and exception flags are:
+
+- fixed;
+- target-dependent;
+- explicitly configurable;
+- controlled through a defined floating-point environment.
+
+Any supported environment state MUST be represented in the effect and execution model.
+
+### 4.13 Fused operations
+
+Fused multiply-add and other operations with defined fused rounding behavior MUST have explicit semantics.
+
+The compiler MUST NOT silently transform ordinary floating-point expressions into fused operations when doing so violates the selected floating-point mode.
+
+---
+
+## 5. Bitwise operations and shifts
+
+### 5.1 Bitwise operand requirements
+
+Bitwise operators MUST operate on compatible integer or explicitly designated bit-oriented types.
+
+They MUST NOT silently reinterpret floating-point values as integers.
+
+### 5.2 Complement
+
+Bitwise complement MUST operate over the defined width of its operand.
+
+The result MUST NOT depend on an implementation-specific machine integer width.
+
+### 5.3 Shift amount
+
+The language MUST define the valid range of shift amounts.
+
+It MUST specify behavior when a shift amount is:
+
+- negative, where representable;
+- equal to the operand width;
+- greater than the operand width;
+- too large for the implementation's supported shift operation.
+
+The language MUST NOT leave invalid shift behavior to backend or processor conventions.
+
+### 5.4 Left shift
+
+Left-shift semantics MUST define:
+
+- bit movement;
+- introduced low-order bits;
+- discarded high-order bits;
+- overflow relationship;
+- signed operand behavior.
+
+### 5.5 Right shift
+
+Right shift MUST define whether signed values use:
+
+- arithmetic right shift;
+- logical right shift;
+- another explicitly selected operation.
+
+Unsigned right shift and signed right shift MUST have unambiguous semantics.
+
+### 5.6 Hardware bit manipulation
+
+Target-specific bit manipulation instructions MAY be used by LLVM where the resulting behavior is equivalent to the language operation.
+
+Architecture-specific operations with different semantics MUST require explicitly specified intrinsics or unsafe target interfaces.
+
+---
+
+## 6. Comparison semantics
+
+### 6.1 Equality
+
+Equality MUST be defined for every built-in type that supports equality.
+
+The compiler MUST distinguish value equality from representation equality.
+
+Two values with identical bytes are not necessarily equal, and equal values are not necessarily represented by identical bytes.
+
+### 6.2 Floating-point equality
+
+Floating-point equality MUST define the behavior of:
+
+- NaN;
+- positive and negative zero;
+- infinities;
+- ordinary finite values.
+
+The compiler MUST NOT assume equality is reflexive for floating-point types under IEEE-style NaN semantics.
+
+### 6.3 Partial ordering
+
+The language SHOULD distinguish partial ordering from total ordering.
+
+Some value domains do not have a total ordering.
+
+Floating-point values containing NaN are an example.
+
+### 6.4 Equality contracts
+
+For user-defined equality, the language SHOULD establish the expected mathematical properties of the comparison operation.
+
+Candidate properties include:
+
+- symmetry;
+- reflexivity where applicable;
+- transitivity.
+
+Whether these properties are enforced by formal contracts, documentation, or conventional expectations remains open.
+
+### 6.5 Ordering contracts
+
+Ordering implementations MUST define a consistent comparison relation.
+
+A type MUST NOT silently provide mutually contradictory comparison operations.
+
+The exact relationship between equality and ordering contracts remains open.
+
+### 6.6 Comparison results
+
+Comparison operators MUST produce an explicitly defined result type.
+
+The default candidate is `bool`.
+
+A three-way comparison facility MAY be considered separately.
+
+---
+
+## 7. Logical operators
+
+### 7.1 Boolean operands
+
+Logical operators MUST require Boolean operands unless an explicitly specified conversion mechanism exists.
+
+Integers MUST NOT automatically become Boolean values based on whether they are zero or nonzero.
+
+### 7.2 Short-circuit evaluation
+
+The operators `&&` and `||` MUST use short-circuit evaluation.
+
+For conjunction:
+
+- the left operand is evaluated first;
+- the right operand is evaluated only when required to determine the result.
+
+For disjunction:
+
+- the left operand is evaluated first;
+- the right operand is evaluated only when required to determine the result.
+
+### 7.3 Side effects
+
+The compiler MUST preserve the observable behavior resulting from short-circuit evaluation.
+
+It MUST NOT execute a skipped operand merely because optimization determines that the expression's final Boolean value is known.
+
+### 7.4 Logical operator overloading
+
+The compiler MUST define whether logical operators can be overloaded.
+
+Any supported overloading mechanism MUST preserve or explicitly replace short-circuit semantics.
+
+An ordinary overloaded method call cannot automatically be assumed to have short-circuit behavior.
+
+### 7.5 Negation
+
+Logical negation MUST produce a Boolean result.
+
+Its behavior MUST remain distinct from bitwise complement.
+
+---
+
+## 8. Assignment and compound assignment
+
+### 8.1 Assignment
+
+Assignment replaces the value of a valid destination according to TTH-004.
+
+The destination MUST satisfy mutability and ownership requirements.
+
+### 8.2 Compound assignment
+
+Compound assignment combines an operation with assignment.
+
+```rust
+value += increment;
+```
+
+Its semantics MUST define whether it is equivalent to:
+
+```rust
+value = value + increment;
+```
+
+or uses a distinct compound-assignment contract.
+
+### 8.3 Single evaluation
+
+The destination expression MUST be evaluated exactly once.
+
+Example:
+
+```rust
+array[index()] += calculate();
+```
+
+The destination calculation MUST NOT be repeated during lowering.
+
+### 8.4 Evaluation order
+
+Operand evaluation order MUST follow TTH-007.
+
+The compiler MUST preserve all observable effects and failure behavior.
+
+### 8.5 Overloaded compound assignment
+
+If compound assignment is overloadable, its implementation MUST have a separately defined contract.
+
+The language MUST specify whether compound assignment requires the corresponding binary operator implementation.
+
+### 8.6 Return semantics
+
+The result type and value category of assignment expressions MUST be defined.
+
+The language MUST specify whether assignment is an expression or statement-only operation.
+
+### 8.7 Self-assignment
+
+The compiler MUST preserve defined behavior for self-assignment.
+
+Any optimization that eliminates or transforms self-assignment MUST preserve the required effects and destruction semantics.
+
+---
+
+## 9. Operator overloading
+
+### 9.1 General model
+
+User-defined types MAY implement supported operator contracts.
+
+Candidate syntax:
+
+```rust
+pub struct Vector2 {
+    x: f32,
+    y: f32,
+}
+
+impl Add<Vector2> for Vector2 {
+    type Output = Vector2;
+
+    fn add(self, other: Vector2) -> Vector2 {
+        Vector2 {
+            x: self.x + other.x,
+            y: self.y + other.y,
+        }
+    }
+}
+```
+
+The example uses a trait-based representation.
+
+The final operator trait declarations MUST be established by the standard library and type-system specification.
+
+### 9.2 Explicit implementation
+
+Operator overloading MUST require an explicit implementation.
+
+A type MUST NOT acquire overloaded behavior merely because it contains fields or methods with matching names.
+
+### 9.3 Built-in precedence
+
+Overloaded operators MUST retain the grammar's predefined precedence and associativity.
+
+An implementation MUST NOT redefine parsing rules.
+
+For example, overloading `*` cannot alter how the parser groups multiplication relative to addition.
+
+### 9.4 Operand constraints
+
+Every overloaded operator MUST define its permitted operand types.
+
+The compiler MUST reject invalid operand combinations.
+
+### 9.5 Result types
+
+An overloaded operator MAY return a type different from its operand types, subject to its trait contract.
+
+This MUST remain visible in the type system.
+
+### 9.6 Ownership behavior
+
+An overloaded operator is a function or trait-method invocation with explicit ownership semantics.
+
+The operator MUST NOT silently copy, clone, consume, borrow, or allocate beyond the behavior permitted by its implementation and declared contracts.
+
+### 9.7 Effects
+
+Overloaded operators MUST obey TTH-007.
+
+If an overloaded operator can allocate, perform I/O, mutate external state, block, suspend, or execute privileged operations, those effects MUST be represented in the relevant trait and callable contracts.
+
+Operator syntax MUST NOT bypass effect checking.
+
+### 9.8 Unsafe implementations
+
+An operator implementation MAY internally use unsafe operations where permitted.
+
+The unsafe requirements MUST remain subject to TTH-010.
+
+### 9.9 Implementation coherence
+
+Operator trait implementations MUST obey TTH-014 coherence and orphan rules.
+
+The compiler MUST reject ambiguous or conflicting implementations.
+
+### 9.10 No implicit operator fallback
+
+If no valid operator implementation exists, the compiler MUST report an error.
+
+It MUST NOT silently fall back to an unrelated conversion or alternate operator.
+
+---
+
+## 10. Operator trait mapping
+
+The following mapping is proposed for the operator trait system.
+
+Final trait names and exact signatures remain subject to standard-library design.
+
+| Syntax | Candidate trait | Operation |
+|---|---|---|
+| `a + b` | `Add<Rhs>` | Addition |
+| `a - b` | `Sub<Rhs>` | Subtraction |
+| `a * b` | `Mul<Rhs>` | Multiplication |
+| `a / b` | `Div<Rhs>` | Division |
+| `a % b` | `Rem<Rhs>` | Remainder |
+| `-a` | `Neg` | Negation |
+| `+a` | `Pos` | Unary positive |
+| `a & b` | `BitAnd<Rhs>` | Bitwise AND |
+| `a \| b` | `BitOr<Rhs>` | Bitwise OR |
+| `a ^ b` | `BitXor<Rhs>` | Bitwise XOR |
+| `!a` | `Not` | Complement or negation |
+| `a << b` | `Shl<Rhs>` | Left shift |
+| `a >> b` | `Shr<Rhs>` | Right shift |
+| `a == b` | `PartialEq<Rhs>` | Equality |
+| `a < b` | `PartialOrd<Rhs>` | Partial ordering |
+| `a += b` | `AddAssign<Rhs>` | Compound addition |
+| `a -= b` | `SubAssign<Rhs>` | Compound subtraction |
+| `a *= b` | `MulAssign<Rhs>` | Compound multiplication |
+| `a /= b` | `DivAssign<Rhs>` | Compound division |
+| `a %= b` | `RemAssign<Rhs>` | Compound remainder |
+| `a &= b` | `BitAndAssign<Rhs>` | Compound bitwise AND |
+| `a \|= b` | `BitOrAssign<Rhs>` | Compound bitwise OR |
+| `a ^= b` | `BitXorAssign<Rhs>` | Compound bitwise XOR |
+| `a <<= b` | `ShlAssign<Rhs>` | Compound left shift |
+| `a >>= b` | `ShrAssign<Rhs>` | Compound right shift |
+
+The table does not establish that every listed operator is overloadable.
+
+The language MUST separately define which operators remain intrinsically built-in.
+
+### 10.1 Equality and inequality
+
+The language MUST define whether `!=`:
+
+- requires an independent trait method;
+- is derived from equality;
+- uses a default implementation;
+- follows another formally specified rule.
+
+### 10.2 Ordering
+
+The language MUST define whether relational operators share one trait contract or use separate operation-specific contracts.
+
+Partial ordering and total ordering MUST remain distinguishable.
+
+### 10.3 Unary operators
+
+Unary operators MUST have independent implementation requirements.
+
+A binary operation MUST NOT automatically establish its corresponding unary operation.
+
+---
+
+## 11. Indexing and dereference operators
+
+### 11.1 Indexing
+
+The expression:
+
+```rust
+container[index]
+```
+
+MAY use a built-in array or slice operation or a designated indexing trait.
+
+A candidate trait model is:
+
+```rust
+pub trait Index<IndexType> {
+    type Output;
+
+    fn index(&self, index: IndexType) -> &Self::Output;
+}
+```
+
+Mutable indexing may require a separate trait.
+
+### 11.2 Index validity
+
+Indexing MUST define out-of-range behavior.
+
+The language MUST distinguish:
+
+- compile-time-known invalid indices;
+- runtime-invalid indices;
+- unchecked indexing;
+- operations with statically established bounds.
+
+Safe indexing MUST NOT produce out-of-bounds memory access.
+
+### 11.3 Indexing effects
+
+An overloaded indexing operation MUST obey normal effect rules.
+
+The syntax MUST NOT imply that indexing is effect-free when its implementation may have observable effects.
+
+### 11.4 Dereference
+
+Raw pointer dereference MUST follow TTH-005 and TTH-010.
+
+Whether user-defined dereference overloading exists remains open.
+
+Any such mechanism MUST NOT bypass ownership, aliasing, provenance, mutability, or lifetime validation.
+
+### 11.5 Borrowing
+
+Borrow operators MUST retain their dedicated language semantics.
+
+User-defined overloads MUST NOT manufacture ordinary references without satisfying TTH-004.
+
+---
+
+## 12. Explicit conversions
+
+### 12.1 General principle
+
+A conversion transforms a value from one type into another.
+
+Tether MUST distinguish conversions based on:
+
+- value preservation;
+- information loss;
+- failure possibility;
+- representation changes;
+- ownership changes;
+- lifetime changes;
+- safety requirements.
+
+### 12.2 Explicit conversion
+
+The language MUST provide a mechanism for explicitly requesting a conversion.
+
+Candidate syntax:
+
+```rust
+let value: u64 = source.convert::<u64>();
+```
+
+Alternatively, the language may use explicitly defined conversion traits or cast syntax.
+
+The final syntax remains open.
+
+### 12.3 Conversion contracts
+
+Every user-defined conversion MUST define:
+
+- source type;
+- destination type;
+- whether it can fail;
+- whether it can lose information;
+- whether it allocates;
+- whether it consumes or borrows the source;
+- effects;
+- safety requirements.
+
+### 12.4 Infallible conversion
+
+An infallible conversion MUST produce a valid destination value for every valid source value accepted by its declared contract.
+
+The compiler MUST NOT assume an arbitrary conversion is infallible merely because the implementation returns a destination type.
+
+### 12.5 Fallible conversion
+
+A fallible conversion MUST represent failure explicitly.
+
+Candidate API:
+
+```rust
+pub trait TryFrom<Source> {
+    type Error;
+
+    fn try_from(
+        value: Source,
+    ) -> Result<Self, Self::Error>;
+}
+```
+
+The failure result MUST preserve the relevant error information under TTH-009.
+
+### 12.6 Conversion direction
+
+The language MUST distinguish conversion direction.
+
+A conversion from `A` to `B` MUST NOT automatically establish a conversion from `B` to `A`.
+
+### 12.7 Round-trip properties
+
+The language SHOULD allow conversion contracts to specify whether a round trip preserves the original value.
+
+For example:
+
+\[
+A \rightarrow B \rightarrow A
+\]
+
+may be:
+
+- exact;
+- conditionally exact;
+- lossy;
+- undefined for some input values;
+- impossible.
+
+These properties MUST NOT be inferred from the existence of both conversion implementations.
+
+---
+
+## 13. Numeric conversions
+
+### 13.1 Integer widening
+
+Integer widening converts a value into an integer representation with a larger representable range.
+
+The language MUST define the behavior of signed and unsigned conversions separately.
+
+### 13.2 Integer narrowing
+
+Integer narrowing may discard high-order bits or make the mathematical value unrepresentable.
+
+The language MUST distinguish:
+
+- checked narrowing;
+- wrapping narrowing;
+- saturating narrowing;
+- explicitly defined truncating conversion.
+
+A narrowing conversion MUST NOT silently choose one behavior without a declared rule.
+
+### 13.3 Signedness conversion
+
+Conversions between signed and unsigned integer types MUST have explicitly defined semantics.
+
+The language MUST NOT rely on source-language assumptions about implicit signedness conversion.
+
+### 13.4 Integer-to-floating conversion
+
+The compiler MUST define behavior when an integer cannot be represented exactly by the destination floating-point type.
+
+The conversion's rounding semantics MUST be specified.
+
+### 13.5 Floating-to-integer conversion
+
+Floating-point to integer conversion MUST define:
+
+- fractional truncation or rounding;
+- NaN behavior;
+- positive and negative infinity;
+- out-of-range values;
+- signed and unsigned destination boundaries.
+
+A conversion that may not produce a valid integer MUST use an explicit failure or other defined policy.
+
+### 13.6 Floating-point width conversion
+
+Conversions between floating-point widths MUST specify rounding and exceptional-value behavior.
+
+### 13.7 Numeric literal conversion
+
+Numeric literals MUST have an explicitly determined type under TTH-003.
+
+A literal MUST NOT be assigned an arbitrary type through implicit inference.
+
+Literal suffixes and explicit type declarations MUST produce deterministic values.
+
+### 13.8 Constant conversion
+
+Conversions performed during constant evaluation MUST obey the same value semantics as their runtime counterparts.
+
+The compiler MUST NOT produce a different result simply because an expression was evaluated at compile time.
+
+---
+
+## 14. Explicit casts
+
+### 14.1 Cast syntax
+
+A cast syntax may use:
+
+```rust
+let value: u32 = source as u32;
+```
+
+If supported, `as` MUST have a precisely specified set of legal source and destination combinations.
+
+### 14.2 Cast categories
+
+The language MUST distinguish:
+
+- numeric value conversion;
+- pointer conversion;
+- function pointer conversion;
+- enum discriminant conversion;
+- representation reinterpretation;
+- qualification changes;
+- address-space conversion.
+
+A single generic cast operation MUST NOT obscure these distinct semantics.
+
+### 14.3 Lossy casts
+
+A cast that can truncate, wrap, round, saturate, or otherwise lose information MUST have an explicitly documented rule.
+
+The compiler SHOULD provide diagnostics for suspicious narrowing or loss of precision.
+
+### 14.4 Invalid casts
+
+Invalid casts MUST be rejected.
+
+The compiler MUST NOT treat arbitrary bit reinterpretation as an ordinary numeric cast.
+
+### 14.5 Cast and effect semantics
+
+A primitive cast SHOULD be free of external effects.
+
+A user-defined conversion invoked through cast-like syntax MUST still obey all effect and ownership requirements.
+
+---
+
+## 15. Implicit coercions
+
+### 15.1 General model
+
+A coercion is a conversion that occurs without explicit conversion syntax.
+
+Tether MUST define a closed and auditable set of permitted coercions.
+
+The compiler MUST NOT introduce arbitrary user-defined coercions as a general form of overload resolution.
+
+### 15.2 Potential coercion categories
+
+Candidates include:
+
+- reborrowing;
+- mutable-to-shared reference conversion;
+- array reference to slice reference;
+- function item to function pointer;
+- never-type conversion;
+- explicitly permitted unsizing conversions;
+- lifetime shortening;
+- safe qualification changes.
+
+The exact set remains open.
+
+### 15.3 Coercion constraints
+
+Every permitted coercion MUST:
+
+- preserve type validity;
+- preserve memory safety;
+- preserve ownership;
+- preserve lifetime correctness;
+- avoid hidden allocation unless explicitly specified;
+- avoid hidden external effects;
+- have deterministic resolution.
+
+### 15.4 No implicit numeric conversion
+
+Tether SHOULD distinguish coercion from numeric conversion.
+
+Implicit numeric conversion MUST NOT be inferred merely because two types are both numeric.
+
+### 15.5 User-defined coercions
+
+Whether user-defined coercions may exist remains an open design question.
+
+If supported, they require strict termination, ambiguity, effect, and safety rules.
+
+### 15.6 Coercion diagnostics
+
+The compiler SHOULD explain which coercion was applied and why.
+
+It SHOULD also identify when an otherwise valid expression requires an explicit conversion.
+
+---
+
+## 16. Pointer and address conversions
+
+### 16.1 Pointer type conversion
+
+Pointer conversions MUST respect:
+
+- provenance;
+- address space;
+- permissions;
+- alignment;
+- object validity;
+- ownership;
+- lifetime.
+
+### 16.2 Mutable and immutable pointers
+
+A conversion from mutable access to shared read-only access MAY be supported under the borrowing rules.
+
+The reverse conversion MUST NOT be permitted unless exclusivity and mutability can be established.
+
+### 16.3 Pointer-to-integer conversion
+
+Converting a pointer to an integer MUST NOT erase the language's provenance model.
+
+An integer containing a pointer's numerical address MUST NOT automatically become authority to access that address.
+
+### 16.4 Integer-to-pointer conversion
+
+Constructing a pointer from an integer MUST require an explicitly defined provenance-recovery or exposed-address operation.
+
+A plain integer-to-pointer cast MUST NOT automatically establish a valid dereferenceable pointer.
+
+### 16.5 Address-space conversion
+
+Conversions between address spaces MUST be explicitly controlled.
+
+A pointer to ordinary memory MUST NOT silently become a device-memory or physical-memory pointer.
+
+### 16.6 Function pointers
+
+Function pointer conversions MUST preserve calling-convention and ABI compatibility.
+
+An arbitrary function pointer MUST NOT be cast into another function pointer type and called without satisfying the relevant ABI contract.
+
+### 16.7 Null pointers
+
+Nullability MUST be explicit in the type model.
+
+A non-null pointer MUST NOT be constructed from a nullable pointer without validation.
+
+---
+
+## 17. Representation reinterpretation
+
+### 17.1 General model
+
+Representation reinterpretation treats existing bits as another type's representation.
+
+This is fundamentally different from numeric conversion.
+
+### 17.2 Validity requirements
+
+A representation reinterpretation MUST establish:
+
+- destination size compatibility;
+- destination alignment;
+- destination representation validity;
+- initialization validity;
+- provenance requirements;
+- lifetime requirements;
+- aliasing requirements.
+
+### 17.3 Invalid bit patterns
+
+Some types do not permit every possible bit pattern.
+
+Reinterpreting arbitrary bytes as such a type MUST NOT create an invalid value.
+
+### 17.4 Uninitialized memory
+
+Uninitialized memory MUST NOT be treated as an initialized value through a representation cast.
+
+TTH-005's initialization model applies.
+
+### 17.5 Union-based reinterpretation
+
+Union access MUST obey the active-member and representation validity rules.
+
+The existence of a union MUST NOT imply unrestricted safe reinterpretation.
+
+### 17.6 Transmute-like operations
+
+A general-purpose representation reinterpretation operation MAY exist only under an explicitly defined unsafe contract.
+
+It MUST NOT become a safe general conversion facility.
+
+### 17.7 Serialization
+
+Representation reinterpretation MUST NOT be treated as portable serialization.
+
+Serialized formats require explicit byte-order, layout, alignment, and validity rules.
+
+---
+
+## 18. Enumeration conversions
+
+### 18.1 Discriminants
+
+Enumeration values MUST have a defined valid discriminant set.
+
+Converting an integer into an enumeration MUST validate that the discriminant is permitted.
+
+### 18.2 Unknown discriminants
+
+Unknown foreign or externally provided discriminants MUST NOT automatically become valid enum values.
+
+### 18.3 Discriminant extraction
+
+Converting an enum into its underlying integer representation MUST follow its declared representation rules.
+
+### 18.4 Exhaustiveness
+
+Conversion MUST NOT undermine exhaustive pattern matching.
+
+If an enum permits unknown or extensible values, that property MUST be represented explicitly in its type semantics.
+
+---
+
+## 19. Conversion traits
+
+The standard library MAY provide named conversion contracts.
+
+Candidate traits include:
+
+| Trait | Purpose |
+|---|---|
+| `From<T>` | Infallible conversion from `T` |
+| `Into<T>` | Conversion into `T` |
+| `TryFrom<T>` | Fallible conversion from `T` |
+| `TryInto<T>` | Fallible conversion into `T` |
+| `AsRef<T>` | Borrowed access through a reference conversion |
+| `AsMut<T>` | Mutable borrowed access |
+| `Borrow<T>` | Borrowing under a defined equivalence contract |
+| `ToOwned` | Producing an owned value from a borrowed representation |
+
+Exact trait names and relationships remain subject to standard-library design.
+
+### 19.1 Explicit invocation
+
+The existence of a conversion trait MUST NOT automatically authorize implicit conversion.
+
+Conversion invocation MUST follow TTH-009's explicit conversion rules.
+
+### 19.2 Infallible conversion contracts
+
+`From<T>` MUST represent a conversion whose declared input domain does not require recoverable failure.
+
+### 19.3 Fallible conversion contracts
+
+`TryFrom<T>` MUST preserve failure information and integrate with `Result`.
+
+### 19.4 Coherence
+
+Conversion trait implementations MUST obey TTH-014 coherence rules.
+
+Conflicting conversion paths MUST be diagnosed rather than resolved arbitrarily.
+
+### 19.5 Conversion chains
+
+The compiler MUST define whether multiple conversion implementations may be composed automatically.
+
+Implicitly chaining conversions MUST NOT occur unless specifically permitted.
+
+Explicit conversion chains MUST preserve intermediate failure and information-loss semantics.
+
+---
+
+## 20. Generic operators and numeric abstractions
+
+### 20.1 Generic arithmetic
+
+Generic functions MAY require operator traits.
+
+```rust
+pub fn add_values<T>(
+    left: T,
+    right: T,
+) -> T
+where
+    T: Add<T, Output = T>,
+{
+    left + right
+}
+```
+
+The example assumes an associated result type and a corresponding trait contract.
+
+### 20.2 Numeric traits
+
+The standard library SHOULD provide a structured set of numeric capabilities.
+
+Potential categories include:
+
+- arithmetic;
+- integer operations;
+- signed operations;
+- floating-point operations;
+- comparisons;
+- zero and one values;
+- checked arithmetic;
+- wrapping arithmetic;
+- saturating arithmetic;
+- conversion;
+- bit manipulation.
+
+A single universal `Numeric` trait MUST NOT be assumed to represent every useful numeric capability.
+
+### 20.3 Trait composition
+
+Numeric capability traits MAY compose smaller operation contracts.
+
+For example, a type may support addition without supporting division.
+
+Generic algorithms MUST request only the operations they require.
+
+### 20.4 Hardware-specific numeric types
+
+Hardware-specific numeric types MAY implement generic operator contracts.
+
+Examples include:
+
+- SIMD vectors;
+- fixed-point numbers;
+- arbitrary-precision integers;
+- bit fields;
+- packed numeric structures;
+- architecture-specific register values.
+
+Their effects, representation, and execution costs MUST remain inspectable.
+
+### 20.5 Generic conversion
+
+Generic conversion functions MUST declare the required conversion trait bounds.
+
+The compiler MUST NOT infer that every type implements an arbitrary numeric conversion.
+
+---
+
+## 21. Constant evaluation
+
+### 21.1 General requirement
+
+Every built-in operation permitted in constant evaluation MUST have deterministic compile-time semantics.
+
+### 21.2 Operator evaluation
+
+Constant evaluation MUST use the same defined value semantics as runtime evaluation.
+
+### 21.3 Overloaded operations
+
+Whether overloaded operator methods can execute during constant evaluation MUST be explicitly defined.
+
+If supported, such methods MUST satisfy compile-time execution restrictions.
+
+### 21.4 Constant overflow
+
+Constant arithmetic overflow MUST produce the language-defined result or a compile-time diagnostic according to the selected overflow policy.
+
+It MUST NOT depend on compiler optimization settings.
+
+### 21.5 Conversion evaluation
+
+Constant conversions MUST preserve the same validity and information-loss rules as runtime conversions.
+
+### 21.6 Resource limits
+
+Constant evaluation MUST have defined resource limits.
+
+Exceeding a limit MUST produce a diagnostic rather than uncontrolled compiler resource consumption.
+
+---
+
+## 22. Interaction with ownership, effects, and safety
+
+### 22.1 Ownership
+
+Operator calls and conversions MUST obey TTH-004.
+
+An operator consuming an operand MUST have explicitly defined ownership semantics.
+
+### 22.2 Borrowing
+
+An operator MUST NOT manufacture shared or mutable references without satisfying borrowing and lifetime requirements.
+
+### 22.3 Destruction
+
+Operator evaluation may consume values or produce temporary values.
+
+Their destruction MUST obey TTH-007 and TTH-009.
+
+### 22.4 Effects
+
+Every overloaded operator and user-defined conversion MUST participate in effect checking.
+
+The syntactic compactness of an operator MUST NOT hide an effect.
+
+### 22.5 Panic and failure
+
+Built-in and overloaded operations MUST have defined failure behavior.
+
+Possible behaviors include:
+
+- successful value production;
+- explicit error result;
+- panic;
+- abort;
+- a specified non-failing result.
+
+The chosen behavior MUST integrate with TTH-009.
+
+### 22.6 Unsafe behavior
+
+Unsafe representation operations and pointer conversions MUST obey TTH-010.
+
+The compiler MUST distinguish operations that are inherently safe from those whose validity depends on caller-supplied guarantees.
+
+### 22.7 Execution context
+
+An operator implementation MUST obey the execution-context restrictions of its declared method.
+
+A syntactic operator MUST NOT make a blocking or suspending operation valid inside an interrupt handler.
+
+---
+
+## 23. LLVM lowering and backend requirements
+
+### 23.1 Frontend responsibility
+
+Tether owns:
+
+- operator typing;
+- overload resolution;
+- conversion resolution;
+- numeric semantics;
+- overflow semantics;
+- pointer provenance;
+- representation validity;
+- effect checking;
+- ownership checking;
+- execution-context validation.
+
+### 23.2 LLVM responsibility
+
+LLVM owns:
+
+- instruction selection;
+- target-specific arithmetic lowering;
+- machine-level optimization;
+- instruction scheduling;
+- register allocation;
+- code generation.
+
+### 23.3 Arithmetic flags
+
+LLVM arithmetic flags and metadata MUST only be emitted when their assumptions are justified by Tether semantics.
+
+For example, the compiler MUST NOT mark an arithmetic operation as having no signed overflow if the source operation permits or requires defined overflow behavior.
+
+### 23.4 Floating-point flags
+
+Floating-point optimization flags MUST preserve the language's selected NaN, infinity, rounding, signed-zero, and exception semantics.
+
+### 23.5 Intrinsics
+
+LLVM intrinsics MAY be used when their behavior matches the language-defined operation.
+
+An intrinsic MUST NOT be used to implement an operation with incompatible semantics merely because the generated instruction is faster.
+
+### 23.6 Optimization independence
+
+Program correctness MUST NOT depend on optimization level.
+
+Equivalent source expressions MUST retain their required semantics across supported optimization configurations.
+
+### 23.7 Constant folding
+
+The frontend and LLVM MUST agree on the defined semantics of constant operations.
+
+Compilation-time results MUST match runtime behavior.
+
+---
+
+## 24. Diagnostics and tooling
+
+The compiler SHOULD provide diagnostics for:
+
+- incompatible operator operands;
+- missing operator implementations;
+- ambiguous overload resolution;
+- unsupported operator overloading;
+- implicit conversion rejection;
+- narrowing conversions;
+- precision loss;
+- signedness changes;
+- invalid numeric casts;
+- invalid shifts;
+- arithmetic overflow;
+- division by zero;
+- invalid enum discriminants;
+- invalid pointer conversions;
+- invalid representation reinterpretation;
+- unverified unsafe casts;
+- effectful overloaded operators;
+- unsupported constant evaluation.
+
+The compiler SHOULD provide an operator and conversion inspection facility that reports:
+
+- selected built-in operation or trait implementation;
+- operand types;
+- result type;
+- selected conversion;
+- effects;
+- ownership behavior;
+- whether a temporary is created;
+- whether the operation can fail;
+- whether it introduces dynamic dispatch;
+- whether an unsafe contract is involved.
+
+---
+
+## 25. Formal invariants
+
+| ID | Invariant | Requirement |
+|---|---|---|
+| `TTH-OP-INV-001` | Operator Typing | Every operator application has valid operand types |
+| `TTH-OP-INV-002` | Operator Determinism | Operator semantics are independent of source discovery order and optimization level |
+| `TTH-OP-INV-003` | Numeric Compatibility | Built-in numeric operations require permitted operand compatibility |
+| `TTH-OP-INV-004` | Overflow Definition | Every integer overflow case has defined behavior |
+| `TTH-OP-INV-005` | Division Validity | Division and remainder edge cases have defined semantics |
+| `TTH-OP-INV-006` | Shift Validity | Shift amounts and result behavior are explicitly defined |
+| `TTH-OP-INV-007` | Floating-Point Preservation | Floating-point semantics are preserved by compilation and optimization |
+| `TTH-OP-INV-008` | Logical Short-Circuit | Logical short-circuit behavior is preserved |
+| `TTH-OP-INV-009` | Assignment Single Evaluation | Assignment destinations are evaluated according to the specified single-evaluation rule |
+| `TTH-OP-INV-010` | Assignment Ownership | Assignment preserves ownership and borrowing invariants |
+| `TTH-OP-INV-011` | Overload Explicitness | User-defined operator behavior requires an explicit valid implementation |
+| `TTH-OP-INV-012` | Overload Coherence | Operator resolution is unique and obeys TTH-014 |
+| `TTH-OP-INV-013` | Grammar Stability | Overloading cannot alter operator precedence or grammar |
+| `TTH-OP-INV-014` | Effect Preservation | Overloaded operations preserve declared effect requirements |
+| `TTH-OP-INV-015` | Failure Transparency | Operator failure behavior cannot be silently changed |
+| `TTH-OP-INV-016` | Conversion Explicitness | Value conversions follow explicitly defined conversion rules |
+| `TTH-OP-INV-017` | Conversion Validity | Every conversion produces a valid destination value or defined failure |
+| `TTH-OP-INV-018` | Narrowing Accountability | Information-losing conversions have explicit semantics |
+| `TTH-OP-INV-019` | Signedness Accountability | Signed and unsigned conversions have defined behavior |
+| `TTH-OP-INV-020` | Float Conversion Validity | Floating-point conversions handle exceptional values deterministically |
+| `TTH-OP-INV-021` | Coercion Restriction | Implicit coercions are limited to explicitly authorized rules |
+| `TTH-OP-INV-022` | No Implicit Numeric Conversion | Numeric compatibility cannot be established through unapproved implicit conversion |
+| `TTH-OP-INV-023` | Pointer Provenance | Pointer conversions preserve or explicitly establish valid provenance |
+| `TTH-OP-INV-024` | Address Authority | Integer addresses do not automatically grant pointer dereference authority |
+| `TTH-OP-INV-025` | Address-Space Integrity | Address-space conversions obey memory-domain requirements |
+| `TTH-OP-INV-026` | Representation Validity | Reinterpreted values satisfy destination representation requirements |
+| `TTH-OP-INV-027` | Initialization Validity | Uninitialized memory cannot become an initialized value through reinterpretation |
+| `TTH-OP-INV-028` | Enum Validity | Enumeration conversions reject invalid discriminants |
+| `TTH-OP-INV-029` | Constant Equivalence | Constant and runtime evaluation have equivalent defined semantics |
+| `TTH-OP-INV-030` | Ownership Preservation | Operators and conversions cannot bypass ownership rules |
+| `TTH-OP-INV-031` | Lifetime Preservation | Conversions cannot extend or invent invalid lifetimes |
+| `TTH-OP-INV-032` | Unsafe Boundary Integrity | Unsafe conversion operations remain subject to TTH-010 |
+| `TTH-OP-INV-033` | Backend Semantic Preservation | LLVM lowering preserves all source-level operator and conversion semantics |
+| `TTH-OP-INV-034` | Optimization Independence | Optimization cannot invalidate operator or conversion guarantees |
+
+---
+
+## 26. Required testing
+
+The compiler and standard library MUST test:
+
+| Test ID | Test area |
+|---|---|
+| `TTH-OP-001` | Integer addition |
+| `TTH-OP-002` | Integer subtraction |
+| `TTH-OP-003` | Integer multiplication |
+| `TTH-OP-004` | Integer division |
+| `TTH-OP-005` | Integer remainder |
+| `TTH-OP-006` | Unary negation |
+| `TTH-OP-007` | Signed overflow |
+| `TTH-OP-008` | Unsigned overflow |
+| `TTH-OP-009` | Minimum signed value negation |
+| `TTH-OP-010` | Division by zero |
+| `TTH-OP-011` | Minimum signed value divided by negative one |
+| `TTH-OP-012` | Wrapping arithmetic |
+| `TTH-OP-013` | Checked arithmetic |
+| `TTH-OP-014` | Saturating arithmetic |
+| `TTH-OP-015` | Signed division rounding |
+| `TTH-OP-016` | Remainder sign behavior |
+| `TTH-OP-017` | Floating-point addition |
+| `TTH-OP-018` | Floating-point exceptional values |
+| `TTH-OP-019` | NaN equality |
+| `TTH-OP-020` | Signed zero behavior |
+| `TTH-OP-021` | Floating-point rounding |
+| `TTH-OP-022` | Subnormal behavior |
+| `TTH-OP-023` | Fused operation semantics |
+| `TTH-OP-024` | Bitwise AND |
+| `TTH-OP-025` | Bitwise OR |
+| `TTH-OP-026` | Bitwise XOR |
+| `TTH-OP-027` | Bitwise complement |
+| `TTH-OP-028` | Left shift |
+| `TTH-OP-029` | Right shift |
+| `TTH-OP-030` | Invalid shift amounts |
+| `TTH-OP-031` | Signed right shift semantics |
+| `TTH-OP-032` | Equality comparisons |
+| `TTH-OP-033` | Partial ordering |
+| `TTH-OP-034` | Total ordering |
+| `TTH-OP-035` | Logical conjunction |
+| `TTH-OP-036` | Logical disjunction |
+| `TTH-OP-037` | Short-circuit side effects |
+| `TTH-OP-038` | Logical operand type validation |
+| `TTH-OP-039` | Assignment semantics |
+| `TTH-OP-040` | Compound assignment |
+| `TTH-OP-041` | Assignment destination single evaluation |
+| `TTH-OP-042` | Self-assignment |
+| `TTH-OP-043` | Operator precedence |
+| `TTH-OP-044` | Operator associativity |
+| `TTH-OP-045` | Overloaded addition |
+| `TTH-OP-046` | Overloaded subtraction |
+| `TTH-OP-047` | Overloaded multiplication |
+| `TTH-OP-048` | Overloaded comparison |
+| `TTH-OP-049` | Overloaded unary operations |
+| `TTH-OP-050` | Overloaded compound assignment |
+| `TTH-OP-051` | Operator implementation coherence |
+| `TTH-OP-052` | Overload ambiguity |
+| `TTH-OP-053` | Overload effect propagation |
+| `TTH-OP-054` | Overload ownership behavior |
+| `TTH-OP-055` | Overloaded operation failure |
+| `TTH-OP-056` | Built-in operator fallback rejection |
+| `TTH-OP-057` | Indexing bounds |
+| `TTH-OP-058` | Mutable indexing |
+| `TTH-OP-059` | Dereference validity |
+| `TTH-OP-060` | Explicit infallible conversion |
+| `TTH-OP-061` | Explicit fallible conversion |
+| `TTH-OP-062` | Conversion direction |
+| `TTH-OP-063` | Conversion chain behavior |
+| `TTH-OP-064` | Integer widening |
+| `TTH-OP-065` | Integer narrowing |
+| `TTH-OP-066` | Signedness conversion |
+| `TTH-OP-067` | Integer-to-floating conversion |
+| `TTH-OP-068` | Floating-to-integer conversion |
+| `TTH-OP-069` | Floating-width conversion |
+| `TTH-OP-070` | Numeric literal conversion |
+| `TTH-OP-071` | Constant conversion equivalence |
+| `TTH-OP-072` | Explicit cast validity |
+| `TTH-OP-073` | Lossy cast diagnostics |
+| `TTH-OP-074` | Implicit coercion rules |
+| `TTH-OP-075` | Reborrow coercion |
+| `TTH-OP-076` | Array-to-slice coercion |
+| `TTH-OP-077` | Function-item conversion |
+| `TTH-OP-078` | Lifetime coercion |
+| `TTH-OP-079` | User-defined coercion ambiguity |
+| `TTH-OP-080` | Pointer-to-integer conversion |
+| `TTH-OP-081` | Integer-to-pointer conversion |
+| `TTH-OP-082` | Pointer provenance preservation |
+| `TTH-OP-083` | Address-space conversion |
+| `TTH-OP-084` | Function pointer ABI conversion |
+| `TTH-OP-085` | Nullable pointer validation |
+| `TTH-OP-086` | Representation reinterpretation |
+| `TTH-OP-087` | Invalid bit-pattern rejection |
+| `TTH-OP-088` | Uninitialized representation rejection |
+| `TTH-OP-089` | Union reinterpretation |
+| `TTH-OP-090` | Enum discriminant validation |
+| `TTH-OP-091` | Invalid enum conversion |
+| `TTH-OP-092` | Operator constant evaluation |
+| `TTH-OP-093` | Overloaded constant evaluation |
+| `TTH-OP-094` | Constant evaluation resource limits |
+| `TTH-OP-095` | Ownership preservation |
+| `TTH-OP-096` | Lifetime preservation |
+| `TTH-OP-097` | Effect checking |
+| `TTH-OP-098` | Unsafe conversion enforcement |
+| `TTH-OP-099` | LLVM arithmetic lowering |
+| `TTH-OP-100` | Optimization-level semantic equivalence |
+
+Testing SHOULD include differential and property-based checks for numeric operations, with independent reference implementations for integer arithmetic, floating-point conversions, and pointer validity rules.
+
+The test suite MUST cover every supported target architecture and relevant integer width.
+
+---
+
+## 27. Open design questions
+
+These questions remain unresolved.
+
+### Operator semantics
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-015-OQ-001` | What should the default integer overflow policy be: panic, checked failure, wrapping behavior, or another defined policy? | Determines fundamental arithmetic semantics |
+| `TTH-015-OQ-002` | Should overflow behavior be selectable per operation, type, compilation profile, or package? | Determines how arithmetic policy is controlled |
+| `TTH-015-OQ-003` | Should signed integer representation be fixed to two's complement? | Affects numerical representation and cross-target consistency |
+| `TTH-015-OQ-004` | What exact division rounding and remainder rules should signed integers use? | Determines portable division semantics |
+| `TTH-015-OQ-005` | Should invalid shifts panic, return an error, produce a defined result, or be rejected only when statically known? | Determines shift safety |
+| `TTH-015-OQ-006` | Should floating-point behavior follow strict IEEE semantics by default, or provide configurable numerical modes? | Affects reproducibility and optimization |
+| `TTH-015-OQ-007` | Should floating-point exception flags and rounding modes be exposed as explicit effects or execution state? | Connects numerical behavior with the effect system |
+| `TTH-015-OQ-008` | Should the compiler permit automatic fused multiply-add transformations? | Affects numerical consistency and performance |
+| `TTH-015-OQ-009` | Should comparisons use Boolean results exclusively, or should a three-way comparison result be a core facility? | Determines ordering abstractions |
+| `TTH-015-OQ-010` | Should logical `&&` and `||` remain permanently non-overloadable? | Protects short-circuit semantics |
+
+### Operator overloading
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-015-OQ-011` | Which operators should be overloadable, and which must remain built-in language operations? | Determines the abstraction surface |
+| `TTH-015-OQ-012` | Should `!=` be independently overloadable or defined through equality? | Establishes comparison consistency |
+| `TTH-015-OQ-013` | Should relational operators use partial ordering, total ordering, or separate contracts? | Handles values without a total order |
+| `TTH-015-OQ-014` | Should compound assignment require a separate trait implementation from the corresponding binary operator? | Determines mutation semantics and implementation flexibility |
+| `TTH-015-OQ-015` | Should indexing be overloadable through traits, or remain a dedicated compiler-controlled operation? | Affects custom containers and bounds guarantees |
+| `TTH-015-OQ-016` | Should dereference and call operators be overloadable? | Affects language complexity and implicit behavior |
+| `TTH-015-OQ-017` | Should overloaded operators be required to satisfy a restricted effect contract? | Prevents compact syntax from hiding expensive operations |
+| `TTH-015-OQ-018` | Should operator methods be required to avoid blocking, suspension, and allocation? | Affects real-time predictability |
+| `TTH-015-OQ-019` | Should the standard library define a complete family of operator traits or only the commonly used operations? | Determines standard abstraction coverage |
+| `TTH-015-OQ-020` | Should operator overloading permit different operand and result types? | Determines expressive flexibility |
+| `TTH-015-OQ-021` | Should an operator implementation be allowed to consume one operand while borrowing the other? | Affects ownership semantics |
+| `TTH-015-OQ-022` | Should overloaded operators support explicit specialization under TTH-014 rules? | Connects operator resolution with trait specialization |
+
+### Conversion semantics
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-015-OQ-023` | Should `as` exist as a general cast operator, or should separate syntax distinguish numeric, pointer, and representation conversions? | Determines conversion clarity |
+| `TTH-015-OQ-024` | Which numeric conversions, if any, should be infallible? | Determines safe conversion coverage |
+| `TTH-015-OQ-025` | Should narrowing conversions always be fallible, or may explicitly selected truncating and wrapping conversions exist? | Determines information-loss policy |
+| `TTH-015-OQ-026` | Should saturating conversion be a built-in operation or a standard-library trait? | Determines numeric abstraction design |
+| `TTH-015-OQ-027` | Should floating-to-integer conversion truncate, round, saturate, fail, or provide multiple explicit operations? | Determines exceptional conversion behavior |
+| `TTH-015-OQ-028` | Should conversion traits follow `From` and `TryFrom` conventions, or use a different naming and direction model? | Establishes standard conversion APIs |
+| `TTH-015-OQ-029` | Should the language allow conversion chains automatically? | Affects implicit complexity and ambiguity |
+| `TTH-015-OQ-030` | Should user-defined conversions ever participate in implicit coercion? | Determines whether custom conversions can be hidden |
+| `TTH-015-OQ-031` | Should numeric literals require suffixes or explicit type annotations in every ambiguous context? | Reinforces the no-inference policy |
+| `TTH-015-OQ-032` | Should conversion contracts support formal round-trip guarantees? | Enables stronger conversion verification |
+
+### Coercions and pointers
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-015-OQ-033` | Which implicit coercions should be permitted at all? | Determines the boundary between explicitness and usability |
+| `TTH-015-OQ-034` | Should reborrowing and lifetime shortening happen implicitly? | Affects borrowing syntax and safety |
+| `TTH-015-OQ-035` | Should array-to-slice and function-item-to-function-pointer coercions be implicit? | Determines common language ergonomics |
+| `TTH-015-OQ-036` | Should dereference-based coercions exist? | Affects implicit method and function argument resolution |
+| `TTH-015-OQ-037` | Should arbitrary pointer-to-integer conversions be allowed in safe code? | Connects casts with provenance and memory authority |
+| `TTH-015-OQ-038` | What explicit operation should recover pointer provenance from an exposed address? | Determines address reconstruction rules |
+| `TTH-015-OQ-039` | Should address-space conversions require dedicated capability-bearing APIs? | Affects hardware and physical-memory safety |
+| `TTH-015-OQ-040` | Should representation reinterpretation use a dedicated intrinsic, unsafe function, or both? | Defines the trusted boundary for bit-level operations |
+
+### Constant evaluation and backend behavior
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-015-OQ-041` | Should overloaded operators be usable during constant evaluation? | Connects trait execution with compile-time computation |
+| `TTH-015-OQ-042` | What operations and effects should constant-evaluable conversions be permitted to use? | Determines compile-time execution restrictions |
+| `TTH-015-OQ-043` | Should constant evaluation use exactly the same floating-point environment as runtime execution? | Affects deterministic numerical results |
+| `TTH-015-OQ-044` | Should the compiler expose warnings for potentially lossy or suspicious arithmetic conversions by default? | Affects diagnostics and code review |
+| `TTH-015-OQ-045` | Should arithmetic and conversion behavior be formally verified against a mathematical reference model? | Determines verification depth |
+| `TTH-015-OQ-046` | Should target-specific arithmetic operations be exposed through standard operator traits, dedicated intrinsics, or both? | Separates portable semantics from hardware-specific behavior |
+
+---
+
+## 28. Completion criteria
+
+TTH-015 is ready for implementation planning when:
+
+1. Built-in operator semantics are completely specified.
+2. Integer overflow and division behavior are defined.
+3. Floating-point semantics are established.
+4. Bitwise and shift operations have precise behavior.
+5. Operator precedence and associativity are consistent with TTH-002.
+6. Operator overloading rules are complete.
+7. Operator trait mappings are finalized.
+8. Ownership and effect requirements for overloaded operations are defined.
+9. Numeric conversion semantics are complete.
+10. Explicit casts and implicit coercions are distinguished.
+11. Pointer and address conversion semantics preserve provenance.
+12. Representation reinterpretation has an explicit safety boundary.
+13. Enum conversion and discriminant validation are specified.
+14. Constant evaluation matches runtime semantics.
+15. LLVM lowering preserves the defined operations.
+16. All formal invariants have corresponding tests.
+
+# TTH-016: Control Flow, Pattern Matching, and Expression Semantics
+
+**Specification ID:** `TTH-016`  
+**Title:** Control Flow, Pattern Matching, and Expression Semantics  
+**Status:** Proposed, awaiting design-question resolution  
+**Dependencies:** TTH-001 through TTH-015  
+**Primary concern:** Define the semantics of expressions, statements, structured control flow, pattern matching, branching, iteration, scope exits, and control-flow-dependent ownership and initialization.
+
+---
+
+## 1. Design objectives
+
+Tether requires a control-flow system that is predictable, statically analyzable, and compatible with its strict ownership and effect systems.
+
+Control flow is particularly important in systems programming because incorrect branch handling, partial initialization, invalid cleanup, and unreachable execution paths can compromise memory safety and reliability.
+
+Tether MUST provide:
+
+1. Explicit conditional execution.
+2. Structured loops and iteration.
+3. Pattern matching and destructuring.
+4. Exhaustiveness and unreachable-pattern checking.
+5. Explicit control-flow exits.
+6. Defined block and expression semantics.
+7. Deterministic expression evaluation.
+8. Scope and temporary lifetime rules.
+9. Control-flow-aware ownership and borrowing analysis.
+10. Definite-initialization analysis.
+11. Correct cleanup across every control-flow exit.
+12. Explicit divergence semantics.
+13. Compile-time evaluation rules for permitted control-flow constructs.
+14. Formal control-flow analysis suitable for verification.
+15. Predictable lowering into LLVM IR.
+
+**Fundamental principle:** Every reachable execution path MUST have well-defined control-flow, value, ownership, initialization, and cleanup semantics.
+
+The compiler MUST NOT accept a control-flow path that can violate Tether's type, ownership, lifetime, or initialization guarantees.
+
+---
+
+## 2. Terminology
+
+| Term | Definition |
+|---|---|
+| Expression | A construct that evaluates according to defined language semantics and produces a value or diverges |
+| Statement | A construct executed for its defined effects without necessarily producing a value |
+| Block | A scoped sequence of declarations and expressions |
+| Basic block | A compiler-level sequence of instructions with a defined control-flow entry and exit |
+| Branch | A conditional or unconditional transfer of execution |
+| Control-flow graph | A graph representing possible execution paths |
+| Pattern | A structural description used to test and extract values |
+| Destructuring | Extracting components from a compound value |
+| Match arm | A pattern and associated execution body within a match expression |
+| Exhaustiveness | The property that every permitted input value is covered by a pattern set |
+| Reachability | Whether a statement or expression can execute under the language semantics |
+| Divergence | Execution that does not produce a normal return value |
+| Definite initialization | The property that a value has been initialized before every permitted read |
+| Scope exit | Leaving a lexical or semantic scope through normal or abnormal control flow |
+| Cleanup | Destruction or other mandatory scope-exit processing |
+| Temporary | A value created during expression evaluation with a defined lifetime |
+| Place expression | An expression identifying a storage location rather than merely producing an independent value |
+| Value expression | An expression producing a value |
+| Control-flow exit | A transfer of execution out of the current block, function, loop, or task |
+
+---
+
+## 3. Expression and statement model
+
+### 3.1 General semantics
+
+Tether MUST distinguish expressions from statements.
+
+An expression evaluates to a value of a statically determined type, or it diverges.
+
+A statement executes according to its defined semantics and does not necessarily produce a value.
+
+### 3.2 Expression types
+
+Every expression MUST have an explicit type determined by the language's type system.
+
+The compiler MUST NOT use unrestricted expression inference to determine omitted types.
+
+The type of a compound expression MUST follow its explicitly specified typing rules.
+
+### 3.3 Statement termination
+
+The language MUST define how statements are terminated and how statement sequences are parsed.
+
+A statement MUST NOT become an expression merely because its syntax appears at the end of a block.
+
+### 3.4 Unit type
+
+Tether SHOULD provide an explicit unit type representing the absence of a meaningful value.
+
+Candidate spelling:
+
+```rust
+()
+```
+
+Operations that produce no meaningful result MAY use unit as their result type.
+
+Unit MUST remain distinct from uninitialized storage, null pointers, and absent optional values.
+
+### 3.5 Never type
+
+Tether SHOULD provide a never type representing expressions that cannot complete normally.
+
+Candidate spelling:
+
+```rust
+!
+```
+
+Examples include:
+
+```rust
+panic!("unrecoverable failure");
+abort();
+loop {
+    perform_operation();
+}
+```
+
+These expressions do not produce an ordinary result.
+
+The never type MUST NOT be confused with an uninitialized value or an invalid type.
+
+### 3.6 Block expressions
+
+A block MAY produce the value of its final expression.
+
+```rust
+let result: u32 = {
+    let first: u32 = 20;
+    let second: u32 = 22;
+
+    first + second
+};
+```
+
+The block's result type MUST be the type of its final expression when the syntax and typing rules designate that expression as the block result.
+
+A terminating statement at the end of a block MUST follow the defined unit-result rules.
+
+### 3.7 Nested blocks
+
+Nested blocks create nested scopes.
+
+Their declarations and temporary values MUST obey the corresponding scope and lifetime rules.
+
+Leaving an inner block MUST perform all required cleanup before execution continues outside that block.
+
+### 3.8 Expression categories
+
+Tether MUST distinguish expressions that identify storage from expressions that produce independent values.
+
+This distinction is necessary for:
+
+- assignment;
+- borrowing;
+- mutation;
+- pattern matching;
+- pointer operations;
+- ownership transfers;
+- temporary lifetime management.
+
+The exact place-expression and value-expression taxonomy MUST be consistent with TTH-004.
+
+---
+
+## 4. Evaluation order
+
+### 4.1 Deterministic evaluation
+
+Expression evaluation MUST follow a deterministic order.
+
+The proposed default is left-to-right evaluation of operands and subexpressions unless a language rule explicitly specifies otherwise.
+
+This continues the execution-semantics requirement established by TTH-007.
+
+### 4.2 Conditional evaluation
+
+Only the selected conditional branch is evaluated.
+
+Expressions in unselected branches MUST NOT execute.
+
+### 4.3 Short-circuit expressions
+
+Logical conjunction and disjunction MUST preserve the short-circuit semantics defined in TTH-015.
+
+### 4.4 Function arguments
+
+Function arguments MUST be evaluated according to a defined order.
+
+The compiler MUST NOT reorder effectful expressions in a way that changes observable behavior.
+
+### 4.5 Assignment destinations
+
+Assignment destinations MUST obey the single-evaluation requirement established in TTH-015.
+
+### 4.6 Pattern evaluation
+
+Pattern matching MUST define when scrutinee evaluation occurs, when structural tests occur, and when bindings become available.
+
+A scrutinee MUST NOT be evaluated repeatedly merely because multiple match arms exist.
+
+### 4.7 Observable effects
+
+The compiler MUST preserve observable behavior arising from expression evaluation.
+
+An optimization MUST NOT remove, duplicate, or reorder an operation when doing so changes required language semantics.
+
+### 4.8 Failure during evaluation
+
+An expression that fails through an explicit error, panic, or other defined failure mechanism MUST follow TTH-007 and TTH-009.
+
+Any partially created values MUST receive the cleanup required by the language.
+
+---
+
+## 5. Conditional execution
+
+### 5.1 If expressions
+
+Tether SHOULD provide conditional expressions.
+
+Candidate syntax:
+
+```rust
+if condition {
+    execute_primary();
+} else {
+    execute_alternative();
+}
+```
+
+The condition MUST have the required Boolean type.
+
+Integers, pointers, and arbitrary values MUST NOT implicitly convert to Boolean conditions.
+
+### 5.2 If-else expressions
+
+An `if` expression with an `else` branch MAY produce a value.
+
+```rust
+let result: u32 =
+    if condition {
+        100
+    } else {
+        200
+    };
+```
+
+Every normally completing branch MUST produce a compatible result type.
+
+A diverging branch MAY be permitted without producing a value, subject to the never-type rules.
+
+### 5.3 Missing else branch
+
+An `if` without an `else` MUST have a defined result type.
+
+A candidate rule is that it produces unit when the condition is false.
+
+The compiler MUST reject attempts to treat such an expression as producing an arbitrary value.
+
+### 5.4 Else-if chains
+
+Multiple conditions MAY be chained.
+
+```rust
+if condition_a {
+    operation_a();
+} else if condition_b {
+    operation_b();
+} else {
+    operation_default();
+}
+```
+
+Conditions MUST be evaluated in source order.
+
+Later conditions MUST NOT execute after an earlier branch has been selected.
+
+### 5.5 Nested conditions
+
+Nested conditionals MUST obey ordinary scope and ownership rules.
+
+The compiler MUST correctly track initialization, moves, and borrows across every branch.
+
+### 5.6 Pattern conditions
+
+Pattern-based conditions MAY be supported through constructs such as `if let`.
+
+Their semantics MUST integrate with the pattern-matching rules in this specification.
+
+---
+
+## 6. Pattern matching
+
+### 6.1 General model
+
+Pattern matching tests a value against one or more structural patterns and selects an associated execution path.
+
+Candidate syntax:
+
+```rust
+match value {
+    PatternA => execute_a(),
+    PatternB => execute_b(),
+}
+```
+
+Pattern matching MUST be statically checked.
+
+### 6.2 Scrutinee
+
+The expression being matched is the scrutinee.
+
+The scrutinee MUST be evaluated exactly once.
+
+Its ownership and borrowing behavior MUST be explicitly defined.
+
+### 6.3 Pattern categories
+
+The proposed pattern system includes:
+
+| Pattern category | Purpose |
+|---|---|
+| Wildcard | Matches any permitted value |
+| Binding | Matches and binds a value |
+| Literal | Matches a specific literal value |
+| Range | Matches values within a defined range |
+| Tuple | Matches tuple structure |
+| Structure | Matches named fields |
+| Enumeration | Matches an enumeration variant |
+| Slice | Matches array or slice structure |
+| Reference | Matches through a reference |
+| Or-pattern | Matches any of several alternative patterns |
+| Constant | Matches a permitted compile-time constant |
+| Destructuring | Extracts nested components |
+| Rest | Matches a permitted remaining portion of a structure |
+
+The exact grammar MUST be consistent with TTH-002.
+
+### 6.4 Wildcard patterns
+
+A wildcard pattern matches any value permitted by the matched type.
+
+Candidate syntax:
+
+```rust
+match value {
+    _ => handle_value(),
+}
+```
+
+The wildcard MUST NOT bind or consume the value beyond the defined scrutinee ownership behavior.
+
+### 6.5 Binding patterns
+
+A binding pattern assigns an identifier to the matched value or permitted reference.
+
+```rust
+match value {
+    result => process(result),
+}
+```
+
+Binding behavior MUST define whether the binding:
+
+- copies the value;
+- moves the value;
+- borrows the value;
+- mutably borrows the value.
+
+These behaviors MUST NOT be inferred ambiguously from incidental compiler decisions.
+
+### 6.6 Literal patterns
+
+Literal patterns MUST compare values according to the relevant equality semantics.
+
+Floating-point literal patterns require special consideration for NaN, signed zero, and other exceptional values.
+
+The language MUST define whether floating-point pattern matching is permitted and how it behaves.
+
+### 6.7 Range patterns
+
+Range patterns MAY match values within a statically defined interval.
+
+The language MUST define:
+
+- inclusive and exclusive range boundaries;
+- permitted endpoint types;
+- overflow behavior;
+- ordering requirements;
+- behavior for non-total ordering domains.
+
+Range matching MUST be deterministic.
+
+### 6.8 Tuple patterns
+
+Tuple patterns MAY destructure tuple values.
+
+The tuple arity and component types MUST be checked statically.
+
+### 6.9 Structure patterns
+
+Structure patterns MAY select named fields.
+
+```rust
+match request {
+    Request {
+        identifier,
+        flags,
+    } => process(identifier, flags),
+}
+```
+
+The compiler MUST enforce field visibility and initialization validity.
+
+### 6.10 Enumeration patterns
+
+Enumeration patterns MUST support matching individual variants and destructuring their associated values.
+
+```rust
+match result {
+    Result::Ok(value) => process(value),
+    Result::Err(error) => report(error),
+}
+```
+
+Every variant MUST be accounted for in exhaustiveness analysis unless an appropriate catch-all pattern exists.
+
+### 6.11 Slice patterns
+
+Slice patterns MAY match array and slice structures.
+
+The compiler MUST validate:
+
+- element compatibility;
+- fixed prefix requirements;
+- fixed suffix requirements;
+- remaining elements;
+- length conditions;
+- borrowing and ownership behavior.
+
+### 6.12 Reference patterns
+
+Reference patterns MUST respect the borrowing model.
+
+Matching through a reference MUST NOT create additional unauthorized aliases.
+
+A mutable reference pattern MUST require valid exclusive access.
+
+### 6.13 Or-patterns
+
+An or-pattern matches when any listed alternative matches.
+
+Candidate syntax:
+
+```rust
+match value {
+    State::Starting | State::Stopping => handle_transition(),
+    State::Running => handle_running(),
+}
+```
+
+Every alternative MUST bind compatible names with compatible types and borrowing modes.
+
+### 6.14 Nested patterns
+
+Patterns MAY contain other patterns.
+
+The compiler MUST recursively validate nested structure and bindings.
+
+### 6.15 Rest patterns
+
+Rest patterns MAY represent an unspecified portion of an aggregate or sequence.
+
+The language MUST define their permitted positions and binding behavior.
+
+### 6.16 Pattern precedence
+
+Pattern grammar MUST be unambiguous.
+
+The parser MUST define how nested patterns, ranges, alternatives, and bindings associate.
+
+---
+
+## 7. Match expressions
+
+### 7.1 General syntax
+
+A match expression contains:
+
+- one scrutinee;
+- one or more match arms;
+- a pattern for each arm;
+- an optional guard;
+- an associated expression or block.
+
+### 7.2 Arm selection
+
+Arms MUST be considered according to a defined ordering rule.
+
+A candidate rule is first matching arm in source order.
+
+The first arm whose pattern and guard both match is selected.
+
+### 7.3 Arm bodies
+
+A match arm body MAY be an expression or block.
+
+The result type of the complete match expression MUST be compatible across all normally completing arms.
+
+### 7.4 Exhaustiveness
+
+A match expression MUST be exhaustive unless the language explicitly provides a partial matching construct with defined failure semantics.
+
+For a closed enumeration, every permitted variant MUST be covered.
+
+For a Boolean value, both Boolean outcomes MUST be covered.
+
+For integer domains, range patterns and catch-all patterns MUST be handled according to the defined coverage model.
+
+### 7.5 Unreachable patterns
+
+The compiler SHOULD diagnose patterns that can never be selected.
+
+Examples include:
+
+- an arm fully shadowed by an earlier catch-all pattern;
+- an impossible enumeration variant;
+- an incompatible literal;
+- a range with no possible values;
+- an arm rendered unreachable by previous unguarded patterns.
+
+Warnings and hard-error behavior remain open.
+
+### 7.6 Guarded patterns
+
+A match arm MAY have a guard.
+
+Candidate syntax:
+
+```rust
+match value {
+    Some(number) if number > 10 => large(),
+    Some(number) => ordinary(number),
+    None => empty(),
+}
+```
+
+A guard is evaluated only after its pattern matches.
+
+If the guard evaluates to false, matching continues with later arms.
+
+Guard evaluation MUST obey TTH-007 effects and evaluation-order rules.
+
+### 7.7 Guard effects
+
+Pattern guards MAY execute effects only if permitted by the language's expression and effect rules.
+
+The compiler MUST account for partial execution when a guard fails.
+
+A guard MUST NOT leave partially initialized or invalid ownership state.
+
+### 7.8 Exhaustiveness with guards
+
+A guarded pattern MUST NOT automatically count as covering every value matched by its structural pattern.
+
+A false guard may allow execution to continue into later arms.
+
+The exhaustiveness algorithm MUST account for that possibility.
+
+### 7.9 Match result type
+
+All normally completing arm expressions MUST have compatible result types.
+
+Diverging arms MAY be handled through the never-type rules.
+
+### 7.10 Match scrutinee ownership
+
+The language MUST define whether matching:
+
+- moves the scrutinee;
+- borrows the scrutinee;
+- permits per-pattern movement;
+- requires explicit reference patterns;
+- allows copying of selected fields.
+
+Partial moves MUST be tracked accurately.
+
+### 7.11 Non-exhaustive external types
+
+The language MUST define behavior when matching types that may acquire additional variants across crate or ABI boundaries.
+
+A non-exhaustive external enumeration MUST NOT silently permit an exhaustive match that becomes invalid under a supported compatibility model.
+
+---
+
+## 8. Destructuring and binding semantics
+
+### 8.1 General model
+
+Destructuring extracts components from a value and binds them to identifiers.
+
+It MUST obey ownership, borrowing, and definite-initialization rules.
+
+### 8.2 Declaration destructuring
+
+Candidate syntax:
+
+```rust
+let Point {
+    x,
+    y,
+} = point;
+```
+
+The compiler MUST determine whether the matched pattern is irrefutable.
+
+A destructuring declaration MUST NOT silently fail at runtime unless it uses an explicitly refutable construct.
+
+### 8.3 Refutable and irrefutable patterns
+
+An irrefutable pattern is guaranteed to match every valid value of its input type.
+
+A refutable pattern may fail for some valid values.
+
+The compiler MUST distinguish these categories.
+
+A declaration construct requiring guaranteed binding MUST reject refutable patterns.
+
+### 8.4 Partial destructuring
+
+Destructuring MAY move or borrow selected fields without consuming the entire aggregate, subject to TTH-004.
+
+The compiler MUST track partially moved structures.
+
+It MUST prohibit operations that require a fully initialized or fully owned object when parts have already been moved.
+
+### 8.5 Ignored fields
+
+Patterns MAY explicitly ignore fields.
+
+Ignored fields MUST still obey the relevant destruction and ownership rules.
+
+Ignoring a field MUST NOT silently suppress its required destructor.
+
+### 8.6 Binding modes
+
+Tether MUST define explicit binding modes.
+
+Candidate modes include:
+
+- move;
+- copy;
+- shared borrow;
+- mutable borrow.
+
+The syntax and whether any binding mode is the default remain open.
+
+### 8.7 Binding consistency
+
+All bindings created by the same pattern alternative MUST have compatible types and binding modes.
+
+The compiler MUST reject inconsistent or ambiguous binding behavior.
+
+---
+
+## 9. Let declarations and conditional bindings
+
+### 9.1 Ordinary let
+
+A `let` declaration establishes a binding.
+
+```rust
+let identifier: u64 = 42;
+```
+
+The declared type MUST be explicit under TTH-003.
+
+### 9.2 Pattern let
+
+A `let` declaration MAY use an irrefutable pattern.
+
+```rust
+let (left, right): (u32, u32) = pair;
+```
+
+The compiler MUST verify every component.
+
+### 9.3 Initialization
+
+A binding MUST be initialized before any permitted read.
+
+Definite-initialization analysis MUST account for every reachable control-flow path.
+
+### 9.4 Conditional let
+
+A conditional binding construct MAY be supported.
+
+```rust
+if let Some(value) = optional {
+    process(value);
+}
+```
+
+The binding is available only within the scope established by the construct.
+
+### 9.5 While-let
+
+A loop MAY repeatedly evaluate a refutable binding pattern.
+
+```rust
+while let Some(item) = iterator.next() {
+    process(item);
+}
+```
+
+The language MUST define when the scrutinee is evaluated and how bindings are destroyed at each iteration boundary.
+
+### 9.6 Let-else
+
+An early-failure declaration form MAY be supported.
+
+```rust
+let Some(value) = optional else {
+    return Err(Error::MissingValue);
+};
+```
+
+The alternative branch MUST diverge from the continuation that requires the binding.
+
+The compiler MUST verify the control-flow and definite-initialization conditions.
+
+### 9.7 Shadowing
+
+The compiler MUST define whether a binding may shadow an existing binding.
+
+Shadowing MUST NOT permit access to an invalidated or partially moved value.
+
+### 9.8 Binding lifetime
+
+Bindings remain valid only within their defined scope and ownership lifetime.
+
+Leaving the scope MUST perform required cleanup.
+
+---
+
+## 10. Loop constructs
+
+### 10.1 General model
+
+Tether MUST provide structured iteration facilities.
+
+Candidate loop forms include:
+
+- unconditional loop;
+- conditional loop;
+- iterator-based loop;
+- pattern-based loop;
+- explicitly counted loop, if supported.
+
+Each loop MUST have defined initialization, condition, body, iteration, and exit semantics.
+
+### 10.2 Infinite loop
+
+Candidate syntax:
+
+```rust
+loop {
+    process_work();
+}
+```
+
+An unconditional loop MAY diverge indefinitely.
+
+It MUST be recognized as diverging when no reachable normal exit exists.
+
+### 10.3 While loop
+
+Candidate syntax:
+
+```rust
+while condition {
+    process_work();
+}
+```
+
+The condition MUST be evaluated before every iteration.
+
+The condition MUST have the required Boolean type.
+
+If the condition is false, the loop exits without executing its body.
+
+### 10.4 For loop
+
+Candidate syntax:
+
+```rust
+for item in collection {
+    process(item);
+}
+```
+
+The compiler MUST define how the iteration source is converted into an iterator or equivalent iteration mechanism.
+
+If iteration uses traits, the required trait contract MUST be specified by TTH-014 and the standard library.
+
+### 10.5 Iterator semantics
+
+Iteration MUST define:
+
+- iterator initialization;
+- next-element retrieval;
+- loop termination;
+- ownership of the iterator;
+- ownership of produced elements;
+- temporary destruction;
+- early-exit behavior;
+- iterator destruction.
+
+### 10.6 Iterator failure
+
+The language MUST distinguish normal iterator exhaustion from an iterator operation that returns an error.
+
+Error behavior MUST follow TTH-009.
+
+### 10.7 Loop values
+
+Whether loops can produce values through `break` remains a design question.
+
+If supported, the language MUST define how values from different break sites are type-checked.
+
+### 10.8 Loop variables
+
+Iteration bindings MUST have a defined scope.
+
+The compiler MUST prevent references to iteration-local values from outliving their valid storage and lifetime.
+
+### 10.9 Nested loops
+
+Nested loops MUST have independent control-flow and scope identities.
+
+A break or continue MUST affect only the explicitly identified target loop.
+
+### 10.10 Counted loops
+
+A dedicated counted-loop construct MAY be provided.
+
+If supported, its iteration semantics MUST specify:
+
+- initialization;
+- termination condition;
+- increment operation;
+- overflow behavior;
+- condition evaluation order;
+- variable lifetime.
+
+Its semantics MUST remain distinct from arbitrary user-written `while` loops.
+
+---
+
+## 11. Labels and control-flow exits
+
+### 11.1 Break
+
+A break operation exits a loop or another explicitly permitted control-flow construct.
+
+Candidate syntax:
+
+```rust
+break;
+```
+
+The compiler MUST identify the exact target construct.
+
+### 11.2 Continue
+
+A continue operation begins the next iteration of the selected loop.
+
+Candidate syntax:
+
+```rust
+continue;
+```
+
+Its interaction with loop-condition evaluation and iterator advancement MUST be explicitly defined.
+
+### 11.3 Labels
+
+Labels MAY be supported for nested control flow.
+
+Candidate syntax:
+
+```rust
+'outer: loop {
+    loop {
+        if finished {
+            break 'outer;
+        }
+    }
+}
+```
+
+The compiler MUST validate label identity and target legality.
+
+### 11.4 Labeled continue
+
+A labeled continue MAY target an outer loop.
+
+Its semantics MUST define which control-flow stages are executed before the next iteration.
+
+### 11.5 Return
+
+Return exits the current function or callable body.
+
+Candidate syntax:
+
+```rust
+return value;
+```
+
+The returned value MUST satisfy the declared return type.
+
+Before control leaves the function, all required cleanup MUST occur.
+
+### 11.6 Early return
+
+Early returns MAY appear in nested blocks and conditionals.
+
+Every early return MUST preserve ownership, destruction, and definite-initialization guarantees.
+
+### 11.7 Divergence
+
+A diverging operation MUST be represented accurately in the control-flow model.
+
+The compiler MUST distinguish ordinary return, explicit failure, infinite execution, and other forms of divergence.
+
+### 11.8 Arbitrary jumps
+
+Whether unrestricted `goto`-style jumps exist remains open.
+
+If supported, they require formal restrictions preventing entry into invalid scopes, bypassed initialization, and skipped cleanup.
+
+### 11.9 Control transfer across function boundaries
+
+Ordinary control-flow operations MUST NOT implicitly cross function or task boundaries.
+
+Nonlocal control transfer requires a separately specified mechanism.
+
+---
+
+## 12. Scope exits and cleanup
+
+### 12.1 General requirement
+
+Leaving a scope MUST perform all mandatory cleanup associated with that scope.
+
+This includes normal and abnormal control-flow exits.
+
+### 12.2 Scope-exit causes
+
+Cleanup MUST be considered for:
+
+- reaching the end of a block;
+- returning from a function;
+- breaking from a loop;
+- continuing a loop;
+- propagating an error;
+- panicking and unwinding;
+- task cancellation;
+- explicitly terminating a scope through another defined construct.
+
+The exact cleanup behavior of abort and other non-unwinding termination paths is governed by TTH-009.
+
+### 12.3 Destruction order
+
+TTH-007 establishes proposed destruction ordering.
+
+Tether MUST preserve the finalized destruction semantics across all control-flow constructs.
+
+The compiler MUST NOT skip or duplicate destruction when lowering:
+
+- early returns;
+- break statements;
+- continue statements;
+- match-arm exits;
+- conditional branches;
+- error propagation;
+- nested blocks.
+
+### 12.4 Partial initialization
+
+If a value is partially initialized and execution exits its construction scope, every initialized component requiring destruction MUST be cleaned up.
+
+Uninitialized components MUST NOT be destroyed as valid objects.
+
+### 12.5 Partial moves
+
+If a value has been partially moved, cleanup MUST apply only to components that remain owned by the current scope.
+
+The compiler MUST track the exact initialization and ownership state.
+
+### 12.6 Temporary lifetimes
+
+Temporary values MUST have explicitly defined destruction points.
+
+The compiler MUST NOT extend temporary lifetimes unpredictably based on optimization or code-generation strategy.
+
+### 12.7 Destructors
+
+Destructors MUST obey TTH-007 and TTH-009.
+
+Their execution must remain valid in the context from which cleanup occurs.
+
+### 12.8 Deferred cleanup
+
+A `defer`-like construct MAY allow explicitly registered cleanup actions.
+
+If supported, the language MUST define:
+
+- registration time;
+- execution order;
+- capture semantics;
+- ownership of captured values;
+- behavior on nested exits;
+- panic behavior;
+- interaction with cancellation;
+- effect declarations.
+
+### 12.9 Cleanup verification
+
+The compiler SHOULD model cleanup as part of control-flow analysis rather than treating it as an incidental backend implementation detail.
+
+---
+
+## 13. Definite initialization and path-sensitive analysis
+
+### 13.1 General model
+
+Tether MUST prove that every read of a local variable or field is preceded by valid initialization on every reachable execution path.
+
+### 13.2 Branch merging
+
+When multiple control-flow paths converge, the compiler MUST combine their initialization states.
+
+A value is readable after the merge only when its initialization requirements are satisfied on every incoming path.
+
+### 13.3 Conditional initialization
+
+Example:
+
+```rust
+let value: u32;
+
+if condition {
+    value = 10;
+} else {
+    value = 20;
+}
+
+process(value);
+```
+
+The compiler MAY accept such a declaration when every reachable path initializes the value exactly as required.
+
+### 13.4 Missing initialization
+
+Example:
+
+```rust
+let value: u32;
+
+if condition {
+    value = 10;
+}
+
+process(value);
+```
+
+The compiler MUST reject the read if a reachable path does not initialize the value.
+
+### 13.5 Multiple assignment
+
+The compiler MUST enforce the language's mutability and initialization rules.
+
+A non-mutable binding MUST NOT become assignable through a control-flow path.
+
+### 13.6 Field-sensitive tracking
+
+The compiler SHOULD support field-sensitive initialization analysis.
+
+It should be possible to determine whether individual fields of an aggregate are initialized.
+
+### 13.7 Loop analysis
+
+Initialization analysis MUST account for:
+
+- zero iterations;
+- one iteration;
+- multiple iterations;
+- early exits;
+- continues;
+- break paths;
+- loop invariants where applicable.
+
+### 13.8 Match analysis
+
+Every match arm MUST have an independently checked initialization state.
+
+The compiler MUST merge states across all normally completing arms.
+
+### 13.9 Move analysis
+
+Control-flow merges MUST preserve move information.
+
+A value moved on one incoming path MUST NOT automatically be treated as available after the merge.
+
+### 13.10 Borrow analysis
+
+Borrow validity MUST be checked across branches and loop iterations.
+
+A control-flow merge MUST NOT create a reference whose lifetime or exclusivity is invalid on any path.
+
+---
+
+## 14. Reachability and unreachable code
+
+### 14.1 Reachability model
+
+The compiler MUST determine whether a statement or expression is reachable under the language's control-flow semantics.
+
+### 14.2 Unreachable statements
+
+The compiler SHOULD diagnose unreachable statements.
+
+Examples include:
+
+- statements following an unconditional return;
+- statements following an unconditional break;
+- statements following a diverging expression;
+- match arms fully covered by previous arms.
+
+### 14.3 Unreachable code diagnostics
+
+The language MUST distinguish unreachable code from code that is difficult to prove reachable.
+
+A warning MUST NOT silently be treated as proof of unreachability.
+
+### 14.4 Unreachable operations
+
+The compiler MAY eliminate genuinely unreachable operations.
+
+Elimination MUST follow the formal semantics and MUST NOT remove operations that remain reachable through supported execution mechanisms.
+
+### 14.5 Dead branches
+
+A branch whose condition is statically known MAY be removed when its removal preserves all required semantics.
+
+### 14.6 Dead-code analysis
+
+Dead-code detection SHOULD account for:
+
+- public interfaces;
+- foreign entry points;
+- callbacks;
+- interrupt handlers;
+- runtime registration;
+- compiler-generated entry points;
+- dynamically loaded components.
+
+The absence of an ordinary source-level call does not prove that an externally reachable function is dead.
+
+---
+
+## 15. Control-flow graph model
+
+### 15.1 General model
+
+The compiler MUST construct an internal representation sufficient to reason about control flow and data flow.
+
+A conventional control-flow graph may be represented as:
+
+\[
+CFG = (B, E, Entry, Exit)
+\]
+
+Where:
+
+- \(B\) is the set of basic blocks;
+- \(E\) is the set of directed control-flow edges;
+- \(Entry\) identifies the graph entry;
+- \(Exit\) identifies permitted normal exits.
+
+The exact frontend representation remains an implementation decision.
+
+### 15.2 Control-flow edges
+
+Edges MUST represent all permitted transitions, including:
+
+- sequential execution;
+- conditional branches;
+- loop back-edges;
+- break exits;
+- continue transitions;
+- function returns;
+- error propagation;
+- panic and unwind transitions where applicable;
+- task suspension and resumption where relevant.
+
+### 15.3 Basic block validity
+
+Each basic block MUST have well-defined entry and exit behavior.
+
+The compiler MUST NOT emit control-flow structures that violate the LLVM IR verifier's requirements.
+
+### 15.4 Dominance
+
+The compiler SHOULD compute dominance information where needed for:
+
+- initialization analysis;
+- SSA construction;
+- lifetime analysis;
+- optimization;
+- verification.
+
+### 15.5 Post-dominance
+
+Post-dominance MAY be used for cleanup validation, control-flow simplification, and structured exit reasoning.
+
+### 15.6 Loop analysis
+
+The compiler SHOULD identify loop headers, back-edges, exits, and nesting relationships.
+
+### 15.7 Path-sensitive reasoning
+
+The frontend MAY perform path-sensitive analysis for ownership, borrowing, initialization, and formal contracts.
+
+Any approximation MUST remain conservative with respect to safety.
+
+---
+
+## 16. Error propagation and exceptional control flow
+
+### 16.1 Recoverable errors
+
+Recoverable error propagation MUST follow TTH-009.
+
+The `?` operator, if retained, represents a defined early-return control-flow mechanism.
+
+It MUST NOT be treated as a generic exception mechanism.
+
+### 16.2 Propagation
+
+Error propagation MUST:
+
+1. Evaluate the operand exactly once.
+2. Determine whether the result represents success or failure.
+3. Extract the success value or execute the failure path.
+4. Perform all required cleanup.
+5. Return the error through the declared function result mechanism.
+
+### 16.3 Error conversion
+
+Any permitted error conversion MUST be explicit and must preserve the rules established by TTH-009.
+
+### 16.4 Panic
+
+Panic behavior MUST follow TTH-009.
+
+Whether panic unwinds through the current scopes or terminates execution depends on the selected panic policy.
+
+### 16.5 Cleanup during unwinding
+
+If unwinding is enabled, cleanup behavior MUST be defined for every scope crossed.
+
+The compiler MUST ensure that required destructors are executed according to the language rules.
+
+### 16.6 Abort
+
+Abort MUST follow the failure semantics of TTH-009.
+
+The language MUST NOT promise ordinary scope cleanup when the selected termination model does not provide it.
+
+---
+
+## 17. Concurrency and asynchronous control flow
+
+### 17.1 Task boundaries
+
+Control flow involving task creation, suspension, resumption, and termination MUST follow TTH-008.
+
+### 17.2 Suspension
+
+A suspended computation MUST preserve the necessary state for correct resumption.
+
+Values retained across suspension MUST obey ownership and lifetime rules.
+
+### 17.3 Cleanup at suspension
+
+Suspending execution MUST NOT be treated as leaving the lexical scope unless the language explicitly defines it to do so.
+
+### 17.4 Cancellation
+
+Cancellation MUST follow TTH-008 and TTH-009.
+
+The compiler MUST account for cancellation paths during control-flow and cleanup analysis.
+
+### 17.5 Asynchronous branches
+
+Conditional execution and pattern matching MUST remain deterministic in their local evaluation semantics even when an enclosing task is asynchronous.
+
+### 17.6 Interrupt contexts
+
+Control-flow constructs used inside interrupt and NMI handlers MUST obey TTH-007 and TTH-008 execution-context restrictions.
+
+A loop or branch that may block, allocate, or suspend MUST remain invalid in contexts that prohibit those effects.
+
+---
+
+## 18. Constant evaluation
+
+### 18.1 Supported constructs
+
+The compiler MUST define which control-flow constructs are permitted during constant evaluation.
+
+Candidate constructs include:
+
+- blocks;
+- conditional expressions;
+- match expressions;
+- finite loops;
+- constant pattern matching;
+- permitted early returns.
+
+### 18.2 Deterministic behavior
+
+Compile-time control flow MUST be deterministic for a fixed set of inputs.
+
+### 18.3 Termination
+
+Constant evaluation MUST have a defined termination and resource-limit model.
+
+Infinite loops MUST NOT cause the compiler to hang without a diagnostic or defined evaluation result.
+
+### 18.4 Side effects
+
+Runtime-only effects MUST NOT execute during constant evaluation.
+
+The compiler MUST reject constant expressions that require unavailable runtime capabilities.
+
+### 18.5 Semantic consistency
+
+The semantics of a construct used in constant evaluation MUST agree with its runtime semantics wherever both are supported.
+
+---
+
+## 19. Formal verification integration
+
+### 19.1 Control-flow properties
+
+The formal verification system MUST be able to represent:
+
+- branch conditions;
+- path constraints;
+- loop conditions;
+- loop invariants;
+- termination conditions;
+- reachability;
+- value-flow relationships;
+- initialization states;
+- cleanup obligations;
+- function exits.
+
+### 19.2 Branch contracts
+
+Contracts MAY specify properties that must hold on particular branches.
+
+The verification system MUST establish whether each branch preserves the relevant invariants.
+
+### 19.3 Loop invariants
+
+Loops SHOULD support explicit invariants.
+
+Candidate syntax:
+
+```rust
+while condition {
+    #[invariant(index <= length)]
+    process_element();
+}
+```
+
+The final annotation syntax and proof obligations remain open.
+
+### 19.4 Loop termination
+
+Termination proofs MAY establish that a loop completes under specified assumptions.
+
+The compiler MUST distinguish:
+
+- proven termination;
+- bounded execution;
+- possible divergence;
+- unknown termination status.
+
+### 19.5 Exhaustiveness proofs
+
+Pattern exhaustiveness SHOULD be represented in a form that can be independently checked.
+
+### 19.6 Path-sensitive ownership proofs
+
+The verifier SHOULD be able to establish that every reachable path preserves:
+
+- valid ownership;
+- valid borrowing;
+- proper initialization;
+- exactly-once destruction;
+- required cleanup;
+- permitted effects.
+
+### 19.7 Proof assumptions
+
+Verification results MUST retain their assumptions.
+
+The compiler MUST NOT treat a proof that depends on unverified environmental or foreign assumptions as an unconditional guarantee.
+
+---
+
+## 20. LLVM lowering requirements
+
+### 20.1 Frontend responsibility
+
+Tether owns:
+
+- expression typing;
+- pattern analysis;
+- branch validity;
+- exhaustiveness;
+- reachability;
+- ownership and borrowing analysis;
+- definite initialization;
+- scope cleanup;
+- error propagation;
+- control-flow contract checking.
+
+### 20.2 LLVM responsibility
+
+LLVM owns:
+
+- target-aware control-flow optimization;
+- branch simplification;
+- instruction scheduling;
+- register allocation;
+- machine-level lowering;
+- code generation.
+
+### 20.3 Control-flow lowering
+
+Tether MUST lower language-level control-flow constructs into valid LLVM IR.
+
+### 20.4 Cleanup lowering
+
+Cleanup requirements MUST be represented explicitly in the generated control flow.
+
+The compiler MUST NOT rely on LLVM to infer destructors or ownership requirements from ordinary machine-level operations.
+
+### 20.5 Branch metadata
+
+Branch likelihood metadata MAY be emitted when justified by valid information.
+
+Such metadata MUST NOT change language semantics.
+
+### 20.6 Divergence
+
+The frontend MUST accurately represent divergence.
+
+LLVM attributes and terminators MUST only reflect verified properties.
+
+### 20.7 Match lowering
+
+Pattern matching MAY lower to:
+
+- conditional branches;
+- decision trees;
+- switch instructions;
+- jump tables;
+- other valid backend representations.
+
+The selected lowering MUST preserve pattern order, guards, evaluation order, and cleanup.
+
+### 20.8 Optimization independence
+
+Every supported optimization level MUST preserve the defined semantics of all accepted control-flow programs.
+
+---
+
+## 21. Diagnostics and tooling
+
+The compiler SHOULD provide diagnostics for:
+
+- missing return paths;
+- invalid branch result types;
+- refutable declaration patterns;
+- non-exhaustive matches;
+- unreachable match arms;
+- impossible patterns;
+- inconsistent pattern bindings;
+- invalid move paths;
+- uninitialized reads;
+- invalid loop exits;
+- unknown labels;
+- invalid break or continue targets;
+- unreachable statements;
+- invalid control-flow transitions;
+- cleanup violations;
+- non-terminating constant evaluation;
+- unsupported control-flow behavior in restricted execution contexts.
+
+Developer tools SHOULD expose:
+
+- control-flow graphs;
+- dominance and post-dominance information;
+- branch coverage;
+- match coverage;
+- initialization-state information;
+- ownership-state transitions;
+- generated cleanup paths;
+- loop structure;
+- unreachable-code explanations;
+- formal proof obligations.
+
+---
+
+## 22. Formal invariants
+
+| ID | Invariant | Requirement |
+|---|---|---|
+| `TTH-CF-INV-001` | Expression Typing | Every expression has a valid, explicitly determined type |
+| `TTH-CF-INV-002` | Statement Semantics | Statements obey their defined execution and result rules |
+| `TTH-CF-INV-003` | Block Scope | Block-local declarations cannot be accessed outside their permitted scope |
+| `TTH-CF-INV-004` | Deterministic Evaluation | Expression evaluation follows the defined order |
+| `TTH-CF-INV-005` | Conditional Exclusivity | Exactly the selected conditional branch executes |
+| `TTH-CF-INV-006` | Boolean Conditions | Conditions satisfy the language's Boolean typing requirements |
+| `TTH-CF-INV-007` | Branch Type Compatibility | Normally completing branches produce compatible result types |
+| `TTH-CF-INV-008` | Match Single Evaluation | Each match scrutinee is evaluated exactly once |
+| `TTH-CF-INV-009` | Pattern Validity | Every accepted pattern is valid for its matched type |
+| `TTH-CF-INV-010` | Pattern Binding Consistency | Alternative patterns produce compatible bindings |
+| `TTH-CF-INV-011` | Match Exhaustiveness | Required match constructs cover all permitted input values |
+| `TTH-CF-INV-012` | Guard Correctness | Pattern guards execute only after their corresponding patterns match |
+| `TTH-CF-INV-013` | Pattern Ordering | Pattern selection follows deterministic matching rules |
+| `TTH-CF-INV-014` | Destructuring Safety | Destructuring preserves ownership and initialization guarantees |
+| `TTH-CF-INV-015` | Irrefutable Declaration | Declaration patterns satisfy their required irrefutability conditions |
+| `TTH-CF-INV-016` | Binding Lifetime | Pattern bindings cannot outlive their valid storage and lifetime |
+| `TTH-CF-INV-017` | Loop Semantics | Loop execution follows defined initialization, condition, and iteration rules |
+| `TTH-CF-INV-018` | Loop Exit Validity | Break and continue target valid control-flow constructs |
+| `TTH-CF-INV-019` | Label Integrity | Labels uniquely identify valid control-flow targets |
+| `TTH-CF-INV-020` | Return Correctness | Every return value satisfies the callable's declared result type |
+| `TTH-CF-INV-021` | Divergence Correctness | Diverging expressions cannot be treated as ordinary completed values |
+| `TTH-CF-INV-022` | Cleanup Completeness | Required cleanup occurs on every applicable scope-exit path |
+| `TTH-CF-INV-023` | Destruction Uniqueness | Owned values are not destroyed more than permitted |
+| `TTH-CF-INV-024` | Partial Initialization | Only initialized components are treated as valid objects |
+| `TTH-CF-INV-025` | Partial Move Correctness | Partially moved values obey field-sensitive ownership rules |
+| `TTH-CF-INV-026` | Definite Initialization | Every permitted read is preceded by valid initialization on every reachable path |
+| `TTH-CF-INV-027` | Branch Merge Correctness | Merged data-flow states preserve all incoming-path requirements |
+| `TTH-CF-INV-028` | Borrow Preservation | Control-flow transitions preserve borrowing and aliasing rules |
+| `TTH-CF-INV-029` | Reachability Correctness | Reachability analysis does not incorrectly eliminate reachable behavior |
+| `TTH-CF-INV-030` | Error Cleanup | Error propagation performs required cleanup |
+| `TTH-CF-INV-031` | Panic Cleanup | Unwinding follows the selected panic and destruction policy |
+| `TTH-CF-INV-032` | Cancellation Safety | Cancellation preserves the required task and resource invariants |
+| `TTH-CF-INV-033` | Context Compatibility | Control-flow operations obey execution-context restrictions |
+| `TTH-CF-INV-034` | Constant Evaluation Determinism | Compile-time control flow is deterministic |
+| `TTH-CF-INV-035` | Constant Evaluation Termination | Compile-time execution respects termination and resource limits |
+| `TTH-CF-INV-036` | Verification Soundness | Formal control-flow results preserve their declared assumptions |
+| `TTH-CF-INV-037` | Backend Preservation | LLVM lowering preserves language-level control-flow semantics |
+| `TTH-CF-INV-038` | Optimization Independence | Optimization cannot violate control-flow, ownership, or cleanup guarantees |
+
+---
+
+## 23. Required testing
+
+The compiler and standard library MUST test:
+
+| Test ID | Test area |
+|---|---|
+| `TTH-CF-001` | Basic expression typing |
+| `TTH-CF-002` | Unit-valued expressions |
+| `TTH-CF-003` | Never-type expressions |
+| `TTH-CF-004` | Block result typing |
+| `TTH-CF-005` | Nested block scopes |
+| `TTH-CF-006` | Temporary lifetime |
+| `TTH-CF-007` | Expression evaluation order |
+| `TTH-CF-008` | Conditional branch selection |
+| `TTH-CF-009` | Boolean condition validation |
+| `TTH-CF-010` | If-else result compatibility |
+| `TTH-CF-011` | Diverging conditional branches |
+| `TTH-CF-012` | Else-if evaluation order |
+| `TTH-CF-013` | Conditional ownership merging |
+| `TTH-CF-014` | Conditional initialization |
+| `TTH-CF-015` | Match scrutinee single evaluation |
+| `TTH-CF-016` | Wildcard patterns |
+| `TTH-CF-017` | Binding patterns |
+| `TTH-CF-018` | Literal patterns |
+| `TTH-CF-019` | Range patterns |
+| `TTH-CF-020` | Tuple patterns |
+| `TTH-CF-021` | Structure patterns |
+| `TTH-CF-022` | Enumeration patterns |
+| `TTH-CF-023` | Slice patterns |
+| `TTH-CF-024` | Reference patterns |
+| `TTH-CF-025` | Or-patterns |
+| `TTH-CF-026` | Nested patterns |
+| `TTH-CF-027` | Rest patterns |
+| `TTH-CF-028` | Pattern binding consistency |
+| `TTH-CF-029` | Pattern type mismatch |
+| `TTH-CF-030` | Match exhaustiveness |
+| `TTH-CF-031` | Non-exhaustive enumeration matching |
+| `TTH-CF-032` | Boolean exhaustiveness |
+| `TTH-CF-033` | Integer range exhaustiveness |
+| `TTH-CF-034` | Unreachable match arms |
+| `TTH-CF-035` | Pattern guards |
+| `TTH-CF-036` | Guard failure continuation |
+| `TTH-CF-037` | Guard effect propagation |
+| `TTH-CF-038` | Match result typing |
+| `TTH-CF-039` | Match ownership behavior |
+| `TTH-CF-040` | Partial moves during matching |
+| `TTH-CF-041` | Refutable declaration rejection |
+| `TTH-CF-042` | Irrefutable declaration acceptance |
+| `TTH-CF-043` | Pattern destructuring |
+| `TTH-CF-044` | Ignored-field destruction |
+| `TTH-CF-045` | Explicit move binding |
+| `TTH-CF-046` | Shared-borrow binding |
+| `TTH-CF-047` | Mutable-borrow binding |
+| `TTH-CF-048` | Binding shadowing |
+| `TTH-CF-049` | Conditional let |
+| `TTH-CF-050` | While-let |
+| `TTH-CF-051` | Let-else |
+| `TTH-CF-052` | Let-else divergence validation |
+| `TTH-CF-053` | Infinite loop recognition |
+| `TTH-CF-054` | While-loop evaluation |
+| `TTH-CF-055` | For-loop initialization |
+| `TTH-CF-056` | Iterator exhaustion |
+| `TTH-CF-057` | Iterator error propagation |
+| `TTH-CF-058` | Iterator ownership |
+| `TTH-CF-059` | Iterator destruction |
+| `TTH-CF-060` | Zero-iteration loop |
+| `TTH-CF-061` | Break behavior |
+| `TTH-CF-062` | Continue behavior |
+| `TTH-CF-063` | Nested-loop exits |
+| `TTH-CF-064` | Labeled break |
+| `TTH-CF-065` | Labeled continue |
+| `TTH-CF-066` | Invalid label targets |
+| `TTH-CF-067` | Return type validation |
+| `TTH-CF-068` | Early return |
+| `TTH-CF-069` | Cleanup on return |
+| `TTH-CF-070` | Cleanup on break |
+| `TTH-CF-071` | Cleanup on continue |
+| `TTH-CF-072` | Cleanup on error propagation |
+| `TTH-CF-073` | Cleanup during unwinding |
+| `TTH-CF-074` | Cleanup under abort policy |
+| `TTH-CF-075` | Partial initialization cleanup |
+| `TTH-CF-076` | Partial move cleanup |
+| `TTH-CF-077` | Temporary destruction order |
+| `TTH-CF-078` | Deferred cleanup, if supported |
+| `TTH-CF-079` | Definite initialization across branches |
+| `TTH-CF-080` | Uninitialized read rejection |
+| `TTH-CF-081` | Field-sensitive initialization |
+| `TTH-CF-082` | Initialization across loops |
+| `TTH-CF-083` | Initialization across match arms |
+| `TTH-CF-084` | Move state across branch merges |
+| `TTH-CF-085` | Borrow state across branch merges |
+| `TTH-CF-086` | Unreachable statements |
+| `TTH-CF-087` | Dead branch elimination |
+| `TTH-CF-088` | Externally reachable function preservation |
+| `TTH-CF-089` | CFG construction |
+| `TTH-CF-090` | Dominance analysis |
+| `TTH-CF-091` | Post-dominance analysis |
+| `TTH-CF-092` | Loop back-edge analysis |
+| `TTH-CF-093` | Error control-flow lowering |
+| `TTH-CF-094` | Panic control-flow lowering |
+| `TTH-CF-095` | Cancellation cleanup |
+| `TTH-CF-096` | Interrupt-context restrictions |
+| `TTH-CF-097` | Constant conditional execution |
+| `TTH-CF-098` | Constant match evaluation |
+| `TTH-CF-099` | Constant loop resource limits |
+| `TTH-CF-100` | LLVM control-flow verification |
+| `TTH-CF-101` | LLVM cleanup lowering |
+| `TTH-CF-102` | Optimization-level equivalence |
+| `TTH-CF-103` | Formal exhaustiveness validation |
+| `TTH-CF-104` | Formal initialization validation |
+| `TTH-CF-105` | Formal cleanup-path validation |
+
+Testing SHOULD include generated control-flow graphs with large numbers of branches, nested loops, partial moves, and cleanup obligations.
+
+Property-based testing SHOULD compare compiler data-flow analysis with an independent reference model for bounded programs.
+
+---
+
+## 24. Open design questions
+
+These questions remain unresolved.
+
+### Expression and block semantics
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-016-OQ-001` | Should blocks always be expressions, or should expressions and statements have a stricter separation? | Determines the fundamental execution and typing model |
+| `TTH-016-OQ-002` | Should the unit type be the result of every block that lacks a final value expression? | Establishes consistent block typing |
+| `TTH-016-OQ-003` | Should the never type be a built-in type or a compiler-level divergence property? | Affects typing, coercion, and control-flow analysis |
+| `TTH-016-OQ-004` | Should nested blocks create strictly lexical scopes, or should additional scope forms exist? | Affects name visibility and lifetime rules |
+| `TTH-016-OQ-005` | Should the compiler expose place expressions and value expressions as formal language categories? | Affects borrowing, mutation, and temporary handling |
+| `TTH-016-OQ-006` | Should every expression have a single statically determined result category, or should certain expressions support context-dependent value categories? | Affects type checking and lowering |
+
+### Conditional execution and patterns
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-016-OQ-007` | Should `if` and `match` always be expressions, or should expression and statement forms be distinct? | Determines syntax and result semantics |
+| `TTH-016-OQ-008` | Should pattern matching be exhaustive by default with no partial-match escape mechanism? | Determines safety and completeness requirements |
+| `TTH-016-OQ-009` | What exact pattern categories should be supported in the initial language? | Defines the complexity and expressiveness of pattern matching |
+| `TTH-016-OQ-010` | Should range patterns support only integer-like domains or other ordered types? | Affects exhaustiveness and comparison requirements |
+| `TTH-016-OQ-011` | Should floating-point values support literal and range patterns? | Requires explicit exceptional-value semantics |
+| `TTH-016-OQ-012` | Should matching use source-order priority exclusively, or should any pattern reordering be permitted when proven equivalent? | Determines predictability and optimization constraints |
+| `TTH-016-OQ-013` | Should pattern guards be allowed to perform arbitrary declared effects? | Affects side effects and exhaustiveness |
+| `TTH-016-OQ-014` | Should guarded patterns be allowed to participate in exhaustiveness proofs under formally verified guard conditions? | Connects pattern matching with formal verification |
+| `TTH-016-OQ-015` | Should non-exhaustive external enumerations be supported? | Affects ABI and dependency compatibility |
+| `TTH-016-OQ-016` | Should pattern binding default to moving, borrowing, or require explicit binding annotations? | Determines ownership clarity |
+| `TTH-016-OQ-017` | Should match ergonomics automatically insert borrows or dereferences? | Affects implicit ownership behavior |
+| `TTH-016-OQ-018` | Should `let` accept any irrefutable pattern, or only explicitly supported destructuring forms? | Defines declaration flexibility |
+| `TTH-016-OQ-019` | Should or-patterns allow different binding modes when the resulting types are otherwise compatible? | Affects binding consistency |
+| `TTH-016-OQ-020` | Should pattern matching support custom user-defined pattern behavior, or remain restricted to compiler-known structural patterns? | Determines extensibility and verification complexity |
+
+### Loops and control-flow exits
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-016-OQ-021` | Should `loop`, `while`, and `for` be the complete loop family, or should a dedicated counted-loop construct exist? | Determines loop syntax |
+| `TTH-016-OQ-022` | Should `for` iteration require a standard iterator trait or permit compiler-defined iteration protocols? | Determines abstraction and lowering |
+| `TTH-016-OQ-023` | Should loops produce values through `break` expressions? | Affects loop result typing |
+| `TTH-016-OQ-024` | Should `break` and `continue` be usable only inside loops, or also inside other labeled blocks? | Determines structured control-flow capabilities |
+| `TTH-016-OQ-025` | Should labeled control-flow targets support nested blocks in addition to loops? | Affects exit semantics |
+| `TTH-016-OQ-026` | Should `goto` or any equivalent unrestricted jump construct exist? | Affects analysis complexity and safety |
+| `TTH-016-OQ-027` | Should loop conditions permit explicit declaration patterns such as `while let`? | Determines pattern-driven iteration |
+| `TTH-016-OQ-028` | Should iterator advancement happen before or after the loop body under all supported iteration protocols? | Defines observable iteration order |
+| `TTH-016-OQ-029` | Should iterator errors use ordinary `Result` propagation or a dedicated iteration-failure protocol? | Connects iteration with error semantics |
+| `TTH-016-OQ-030` | Should the compiler support compile-time bounded-loop annotations? | Enables static resource and real-time analysis |
+
+### Scope, ownership, and cleanup
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-016-OQ-031` | Should cleanup occur strictly in reverse declaration order for all ordinary block locals? | Establishes deterministic destruction |
+| `TTH-016-OQ-032` | Should deferred cleanup through a `defer` construct be supported? | Adds controlled scope-exit behavior |
+| `TTH-016-OQ-033` | If `defer` exists, should cleanup actions execute in reverse registration order or another defined order? | Determines resource-release ordering |
+| `TTH-016-OQ-034` | Should deferred cleanup capture values by move, reference, or explicit capture mode? | Affects lifetime and ownership |
+| `TTH-016-OQ-035` | Should a single aggregate support arbitrary field-sensitive initialization and destruction? | Affects partial initialization complexity |
+| `TTH-016-OQ-036` | Should the compiler permit partial moves from aggregates with custom destructors? | Affects destruction and ownership safety |
+| `TTH-016-OQ-037` | Should temporary lifetime extension exist for selected expression contexts? | Affects reference validity and destruction timing |
+| `TTH-016-OQ-038` | Should shadowing be supported in nested blocks and pattern bindings? | Affects name resolution and diagnostics |
+| `TTH-016-OQ-039` | Should the compiler expose path-sensitive ownership state to formal verification tools? | Connects borrowing analysis with proof infrastructure |
+
+### Analysis and verification
+
+| ID | Question | Why it matters |
+|---|---|---|
+| `TTH-016-OQ-040` | Should definite initialization be enforced entirely by static analysis, or should selected initialization checks support runtime instrumentation? | Determines the safety enforcement architecture |
+| `TTH-016-OQ-041` | Should unreachable code be a warning, hard error, or configurable diagnostic? | Affects development and verification policy |
+| `TTH-016-OQ-042` | Should unreachable match arms always be rejected? | Prevents dead or misleading pattern declarations |
+| `TTH-016-OQ-043` | How sophisticated should the compiler's range and pattern coverage analysis be? | Affects exhaustiveness completeness |
+| `TTH-016-OQ-044` | Should loop invariants be expressible directly in source syntax? | Connects loops to formal verification |
+| `TTH-016-OQ-045` | Should loop termination proofs be mandatory under specific execution profiles? | Affects total correctness and real-time guarantees |
+| `TTH-016-OQ-046` | Should the compiler generate proof obligations for every control-flow merge? | Determines formal verification granularity |
+| `TTH-016-OQ-047` | Should control-flow graph metadata be part of the stable compiler interface or remain internal? | Affects tools and verification integrations |
+| `TTH-016-OQ-048` | Which control-flow analyses must be mandatory in the language frontend? | Determines compiler complexity and minimum safety guarantees |
+| `TTH-016-OQ-049` | Should bounded model checking be integrated directly with control-flow analysis? | Connects runtime path exploration with TTH-006 |
+| `TTH-016-OQ-050` | Should the compiler expose quantitative branch, loop, and path-complexity reports? | Enables analysis of worst-case execution and verification cost |
+
+---
+
+## 25. Completion criteria
+
+TTH-016 is ready for implementation planning when:
+
+1. Expression and statement semantics are finalized.
+2. Block result and never-type behavior are specified.
+3. Evaluation order is complete.
+4. Conditional expressions have defined typing and execution behavior.
+5. Pattern categories and binding semantics are established.
+6. Match exhaustiveness and unreachable-pattern behavior are specified.
+7. Destructuring and refutable-pattern rules are complete.
+8. Loop constructs and iteration protocols are defined.
+9. Break, continue, return, and label semantics are complete.
+10. Cleanup behavior is defined for every supported control-flow exit.
+11. Definite initialization and path-sensitive ownership analysis are specified.
+12. Reachability and control-flow graph requirements are established.
+13. Error propagation, panic, and cancellation integrate correctly.
+14. Constant-evaluation rules are complete.
+15. Formal verification obligations are defined.
+16. LLVM lowering preserves all source-level semantics.
+17. The formal invariants have corresponding compiler and runtime tests.
+

@@ -24619,3 +24619,7385 @@ TTH-016 is ready for implementation planning when:
 16. LLVM lowering preserves all source-level semantics.
 17. The formal invariants have corresponding compiler and runtime tests.
 
+
+# **TTH-017: Compile-Time Execution and Metaprogramming**
+
+
+
+Proposed specification
+
+Design questions unresolved
+
+
+
+## **1. Purpose**
+
+TTH-017 defines how Tether programs execute computations during compilation and how compile-time mechanisms may generate, inspect, transform, or validate program structures.
+
+The design must provide powerful compile-time capabilities without compromising:
+
+- Deterministic builds.
+- Type safety.
+- Memory safety.
+- Compilation resource limits.
+- Reproducibility.
+- Separate compilation.
+- Compiler security.
+- The trust boundary between compiler infrastructure and user code.
+
+Compile-time execution is a language capability, not an unrestricted escape hatch into the compiler process.
+
+The central requirement is:
+
+> Compile-time computation MUST be explicitly identifiable, statically constrained, deterministic by default, resource-bounded, and isolated from runtime execution.
+
+Tether should support substantial metaprogramming without turning compilation into an uncontrolled scripting environment.
+
+## **2. Scope**
+
+This specification governs:
+
+1. Compile-time constant evaluation.
+2. Compile-time functions.
+3. Compile-time values and storage.
+4. Compile-time type and layout inspection.
+5. Compile-time reflection.
+6. Compile-time code generation.
+7. Declarative macros.
+8. Procedural macros, if supported.
+9. Compile-time assertions and validation.
+10. Compile-time module and declaration generation.
+11. Compile-time execution isolation.
+12. Resource accounting and termination.
+13. Build reproducibility.
+14. Compiler integration and LLVM lowering.
+15. Interaction with effects, ownership, types, and formal verification.
+
+It does not define the complete syntax of attributes, modules, generics, or type declarations. Those are governed by their respective specifications.
+
+## **3. Foundational terminology**
+
+| Term                     | Definition                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| Constant evaluation      | Evaluation of an expression during compilation to produce a constant value     |
+| Compile-time function    | A function permitted to execute during compilation                             |
+| Compile-time context     | A context in which runtime execution is unavailable                            |
+| Compile-time value       | A value that exists only during compilation                                    |
+| Metaprogram              | A program that operates on program structure or generates program declarations |
+| Macro                    | A compile-time transformation mechanism                                        |
+| Reflection               | Structured inspection of program declarations, types, and metadata             |
+| Code generation          | Production of new Tether declarations or expressions during compilation        |
+| Compile-time environment | The explicitly defined inputs available to compile-time execution              |
+| Compile-time artifact    | A generated or evaluated result consumed by later compilation phases           |
+
+These concepts must remain distinct. Constant evaluation does not automatically imply arbitrary metaprogramming, and reflection does not automatically grant code-generation authority.
+
+## **4. Compile-time execution model**
+
+### **4.1 Separate execution domains**
+
+Tether defines two execution domains:
+
+- Compile-time execution.
+- Runtime execution.
+
+The domains have separate execution environments and resource constraints.
+
+Compile-time execution MUST NOT implicitly access runtime state.
+
+Runtime execution MUST NOT depend on mutable compile-time state after compilation.
+
+A compile-time expression is evaluated by the compiler or an explicitly configured compile-time execution engine.
+
+The result is incorporated into the compilation artifact.
+
+### **4.2 Explicit compile-time execution**
+
+Compile-time execution MUST be syntactically identifiable.
+
+Proposed syntax:
+
+```
+const PAGE_SIZE: usize = 4096;
+
+const fn align_up(value: usize, alignment: usize) -> usize {
+    (value + alignment - 1) & !(alignment - 1)
+}
+
+const BUFFER_SIZE: usize = align_up(3000, PAGE_SIZE);
+```
+
+The `const` qualifier identifies declarations and functions eligible for compile-time evaluation.
+
+This does not mean every invocation of a `const fn` must execute during compilation.
+
+A call may execute at compile time when required by its context, or at runtime when permitted by the language rules.
+
+### **4.3 Compile-time contexts**
+
+The following contexts may require compile-time evaluation:
+
+- Constant initializers.
+- Array lengths.
+- Compile-time generic arguments.
+- Type-level constants.
+- Alignment and representation parameters.
+- Compile-time assertions.
+- Attribute arguments.
+- Compile-time generated declarations.
+- Explicit compile-time blocks.
+
+Proposed explicit block syntax:
+
+```
+const {
+    let alignment = 64;
+    assert!(alignment.is_power_of_two());
+}
+```
+
+The exact syntax and permitted contexts remain open.
+
+### **4.4 No implicit runtime substitution**
+
+A compile-time expression MUST either:
+
+1. Successfully evaluate during compilation.
+2. Produce a compile-time diagnostic.
+
+The compiler MUST NOT silently substitute runtime execution when compile-time evaluation is required.
+
+## **5. Compile-time type system**
+
+Compile-time execution uses Tether's ordinary type system, subject to additional restrictions.
+
+The compiler MUST enforce:
+
+- Explicit type declarations where required by TTH-003.
+- Type correctness.
+- Ownership and borrowing rules where applicable.
+- Valid constant representations.
+- Compile-time lifetime constraints.
+- Valid operations for the compile-time execution domain.
+
+Compile-time values MUST have well-defined representations.
+
+### **5.1 Compile-time-only values**
+
+Some values may exist only during compilation.
+
+Examples include:
+
+- Reflection handles.
+- Syntax-tree references.
+- Compiler metadata.
+- Macro token streams.
+- Type descriptions.
+- Declaration identifiers.
+- Compile-time diagnostic objects.
+
+These values MUST NOT escape into runtime code unless explicitly converted into a valid runtime representation.
+
+A compiler metadata handle, for example, cannot become a runtime pointer.
+
+### **5.2 Compile-time types**
+
+A distinct compile-time type category may be necessary.
+
+Proposed conceptual categories:
+
+| Category               | Purpose                                              |
+| ---------------------- | ---------------------------------------------------- |
+| Runtime type           | Represents values available during program execution |
+| Compile-time type      | Represents values available only during compilation  |
+| Type descriptor        | Describes a Tether type                              |
+| Syntax descriptor      | Represents source-level syntax                       |
+| Declaration descriptor | Represents a declaration and its metadata            |
+
+The exact type-system integration is unresolved.
+
+### **5.3 Ownership**
+
+Compile-time values MUST obey defined ownership rules.
+
+The compiler MUST prevent:
+
+- Invalid references into destroyed compile-time storage.
+- Use-after-free in compile-time execution.
+- Aliasing violations.
+- Invalid mutable access.
+- Escaping temporary compiler metadata.
+
+If compile-time execution uses a separate allocator, its lifetime and reclamation semantics must be defined independently of runtime allocation.
+
+## **6. Compile-time functions**
+
+### **6.1 Declaration**
+
+Compile-time-capable functions use explicit declarations.
+
+```
+const fn factorial(n: u64) -> u64 {
+    if n <= 1 {
+        return 1;
+    }
+
+    n * factorial(n - 1)
+}
+```
+
+A `const fn` MUST satisfy compile-time execution restrictions.
+
+### **6.2 Permitted operations**
+
+The exact permitted operations require a dedicated capability model.
+
+Candidate operations include:
+
+- Arithmetic.
+- Comparisons.
+- Boolean operations.
+- Pattern matching.
+- Local variable declarations.
+- Control flow.
+- Bounded iteration.
+- Recursive evaluation subject to termination limits.
+- Calls to other compile-time-capable functions.
+- Construction of permitted compile-time values.
+- Compile-time assertions.
+- Restricted collection operations.
+
+### **6.3 Prohibited operations by default**
+
+Compile-time functions MUST NOT implicitly perform:
+
+- Runtime heap allocation.
+- Runtime file I/O.
+- Network access.
+- Device I/O.
+- Hardware register access.
+- Runtime thread creation.
+- Runtime task scheduling.
+- Runtime synchronization.
+- Runtime clock access.
+- Runtime entropy access.
+- Unrestricted process execution.
+- Arbitrary environment inspection.
+
+These restrictions prevent compilation from becoming dependent on uncontrolled external state.
+
+### **6.4 Effects**
+
+Compile-time functions must integrate with TTH-007.
+
+Compile-time effects and runtime effects MUST be distinguishable.
+
+A function that reads a compile-time file, for example, must not thereby acquire permission to read arbitrary runtime files.
+
+Proposed effect categories:
+
+```
+#[effects(const_eval)]
+const fn calculate() -> usize {
+    128
+}
+```
+
+The final effect vocabulary and syntax remain unresolved.
+
+## **7. Constant evaluation**
+
+### **7.1 General requirements**
+
+Constant evaluation MUST have defined semantics independent of optimization level.
+
+The result of a valid constant expression MUST NOT change because LLVM optimization settings change.
+
+Constant evaluation must define behavior for:
+
+- Integer overflow.
+- Division by zero.
+- Invalid shifts.
+- Floating-point operations.
+- Pointer operations.
+- Invalid representations.
+- Array bounds.
+- Recursive evaluation.
+- Nontermination.
+- Resource exhaustion.
+
+### **7.2 Integer arithmetic**
+
+Integer constant evaluation must follow Tether's specified integer semantics.
+
+The compiler MUST NOT silently use host-language overflow behavior.
+
+Checked arithmetic, wrapping arithmetic, and saturating arithmetic must have distinct semantics.
+
+### **7.3 Floating-point arithmetic**
+
+Compile-time floating-point evaluation must specify:
+
+- Precision.
+- Rounding behavior.
+- NaN behavior.
+- Infinity behavior.
+- Signed zero.
+- Subnormal handling.
+- Constant folding compatibility with runtime operations.
+
+The compiler MUST NOT assume that host floating-point behavior is automatically equivalent to the target execution environment.
+
+### **7.4 Pointers and addresses**
+
+Compile-time pointer operations require strict integration with TTH-005.
+
+The compiler MUST NOT treat arbitrary compile-time integers as valid pointers.
+
+Compile-time evaluation must preserve:
+
+- Provenance.
+- Alignment.
+- Object bounds.
+- Initialization state.
+- Address-space identity.
+
+Compile-time evaluation cannot manufacture a valid runtime pointer merely by converting an integer into a pointer representation.
+
+## **8. Compile-time generics and type-level computation**
+
+Compile-time computation may participate in generic declarations.
+
+Proposed example:
+
+```
+struct RingBuffer<T, const CAPACITY: usize> {
+    storage: [MaybeUninit<T>; CAPACITY],
+    head: usize,
+    tail: usize,
+}
+```
+
+Compile-time parameters MUST have explicit types.
+
+The compiler must validate all constraints before producing runtime code.
+
+### **8.1 Type-level expressions**
+
+Potential supported operations include:
+
+- Integer arithmetic.
+- Comparisons.
+- Boolean conditions.
+- Constant expressions.
+- Compile-time assertions.
+- Restricted type constructors.
+- Array-length computations.
+
+Arbitrary type-level recursion and unrestricted dependent types are not assumed.
+
+### **8.2 Generic specialization**
+
+The compiler may instantiate generic code using compile-time arguments.
+
+Instantiation MUST be deterministic.
+
+The compiler must define:
+
+- Specialization identity.
+- Duplicate instantiation handling.
+- Recursive instantiation detection.
+- Instantiation depth limits.
+- Code-size accounting.
+- Interaction with incremental compilation.
+
+### **8.3 Compile-time constraints**
+
+Proposed example:
+
+```
+fn create_buffer<const N: usize>() -> Buffer<N>
+where
+    const N > 0,
+{
+    Buffer::new()
+}
+```
+
+The syntax is illustrative. The final language must define whether compile-time constraints belong to the ordinary type system, a dedicated constraint system, or both.
+
+## **9. Reflection**
+
+Reflection permits compile-time inspection of Tether program structures.
+
+It MUST NOT automatically grant unrestricted access to compiler internals.
+
+### **9.1 Candidate reflection capabilities**
+
+- Type identity.
+- Type properties.
+- Field names.
+- Field types.
+- Field visibility.
+- Enum variants.
+- Function signatures.
+- Generic parameters.
+- Attributes.
+- Representation properties.
+- Alignment.
+- Size.
+- Declaration relationships.
+- Module metadata.
+
+### **9.2 Structural reflection**
+
+A possible reflection interface:
+
+```
+const fn inspect_type<T>() -> TypeInfo {
+    type_info::<T>()
+}
+```
+
+The returned `TypeInfo` would be a compile-time-only value.
+
+The exact API is unresolved.
+
+### **9.3 Reflection privacy**
+
+Reflection MUST respect visibility and privacy rules.
+
+A public metaprogram must not obtain private declarations through an unrestricted reflection API.
+
+Any privileged reflection mechanism must be explicitly authorized and audited.
+
+### **9.4 Reflection stability**
+
+Reflection results must have clearly defined stability guarantees.
+
+The language must distinguish:
+
+- Stable source-level properties.
+- Target-dependent layout properties.
+- Compiler implementation details.
+- Unstable metadata.
+
+Code MUST NOT silently depend on implementation details that are not part of the language contract.
+
+## **10. Macros and syntax transformation**
+
+Tether may support multiple metaprogramming mechanisms.
+
+They must have distinct semantics and security properties.
+
+### **10.1 Declarative macros**
+
+Declarative macros perform structured syntax transformations using pattern matching and substitution.
+
+Proposed syntax:
+
+```
+macro_rules! impl_getter {
+    ($type:ident, $field:ident, $field_type:ty) => {
+        impl $type {
+            pub fn get(&self) -> &$field_type {
+                &self.$field
+            }
+        }
+    };
+}
+```
+
+Declarative macros SHOULD be hygienic.
+
+They MUST NOT silently capture unrelated identifiers from the invocation environment.
+
+Macro expansion must be deterministic.
+
+### **10.2 Procedural macros**
+
+Procedural macros may inspect structured syntax and generate new syntax.
+
+They have substantially greater capabilities and therefore require stronger isolation.
+
+Potential inputs:
+
+- Token streams.
+- Structured syntax trees.
+- Explicit attributes.
+- Permitted declaration metadata.
+- Explicit compile-time parameters.
+
+Potential outputs:
+
+- Expressions.
+- Types.
+- Functions.
+- Implementations.
+- Module declarations.
+- Other permitted syntax items.
+
+Procedural macros MUST NOT directly mutate arbitrary compiler state.
+
+### **10.3 Macro hygiene**
+
+The macro system must define:
+
+- Identifier resolution.
+- Name capture.
+- Generated identifier identity.
+- Scope behavior.
+- Import behavior.
+- Expansion order.
+- Recursive expansion.
+- Diagnostics and source mapping.
+
+Macro-generated code must be checked under ordinary Tether rules.
+
+Macros do not bypass ownership, borrowing, effects, type checking, or safety enforcement.
+
+### **10.4 Expansion limits**
+
+Macro expansion must be bounded.
+
+The compiler must detect:
+
+- Infinite recursive expansion.
+- Excessive expansion depth.
+- Excessive generated token count.
+- Excessive generated declarations.
+- Cyclic expansion dependencies.
+- Excessive compilation memory consumption.
+
+Expansion failure must produce a diagnostic, not an uncontrolled compiler failure.
+
+## **11. Procedural macro execution isolation**
+
+Procedural macros execute code during compilation and therefore represent a compiler security boundary.
+
+### **11.1 Isolation**
+
+Procedural macro execution SHOULD occur in an isolated execution environment.
+
+The isolation mechanism must prevent unauthorized access to:
+
+- Compiler process memory.
+- Arbitrary filesystem locations.
+- Network resources.
+- Environment variables.
+- User credentials.
+- Other processes.
+- Host devices.
+- Runtime application memory.
+
+### **11.2 Explicit capabilities**
+
+If external resources are permitted, access must be explicitly granted.
+
+Candidate capabilities:
+
+- Read designated input files.
+- Write designated generated artifacts.
+- Read declared environment values.
+- Access declared build inputs.
+- Invoke designated compiler services.
+
+Capabilities must be scoped to the compilation task.
+
+### **11.3 Failure handling**
+
+A procedural macro may fail through:
+
+- Invalid generated syntax.
+- Explicit compile-time diagnostic.
+- Compile-time panic or trap.
+- Resource exhaustion.
+- Capability violation.
+- Nontermination.
+
+The compiler must report failure with source attribution and relevant diagnostic context.
+
+A procedural macro failure MUST NOT corrupt compiler state or unrelated compilation jobs.
+
+## **12. Compile-time code generation**
+
+### **12.1 Generated declarations**
+
+Generated declarations must enter the ordinary compiler pipeline.
+
+The generated code must undergo:
+
+1. Parsing or structural validation.
+2. Name resolution.
+3. Type checking.
+4. Ownership and borrowing analysis.
+5. Effect checking.
+6. Safety checking.
+7. Required formal verification.
+8. Lowering to LLVM IR.
+
+Generated code receives no special safety exemption.
+
+### **12.2 Source mapping**
+
+Generated code must retain source provenance.
+
+Diagnostics should identify:
+
+- The macro invocation.
+- The macro definition.
+- The generated declaration.
+- The original input responsible for the generated code.
+
+The compiler must preserve enough mapping information to make errors understandable.
+
+### **12.3 Generated-code identity**
+
+Generated declarations need deterministic identities.
+
+Identity must account for:
+
+- Macro definition identity.
+- Invocation location or stable invocation identity.
+- Input syntax.
+- Explicit parameters.
+- Relevant compiler configuration.
+
+The compiler must not rely exclusively on unstable memory addresses or process-local identifiers.
+
+### **12.4 Generated artifact boundaries**
+
+Generated artifacts must be distinguishable from handwritten source.
+
+The build system must be able to determine:
+
+- Which source produced an artifact.
+- Which macro generated it.
+- Which inputs affected it.
+- Whether it can be reused.
+- Whether it must be regenerated.
+
+## **13. Compile-time assertions and validation**
+
+Tether must support compile-time assertions.
+
+Proposed syntax:
+
+```
+const _: () = {
+    assert!(size_of::<u64>() == 8);
+    assert!(align_of::<u64>() >= 8);
+};
+```
+
+Compile-time validation may verify:
+
+- Type properties.
+- Layout constraints.
+- Generic constraints.
+- Array lengths.
+- Alignment requirements.
+- Constant relationships.
+- Representation assumptions.
+- Architecture-specific properties.
+- User-defined invariants.
+
+A failed assertion MUST produce a compile-time error with an identifiable source location.
+
+Compile-time assertions do not replace formal verification where stronger proofs are required.
+
+## **14. Compile-time memory model**
+
+Compile-time memory is separate from runtime memory.
+
+The compiler must define:
+
+- Allocation rules.
+- Object initialization.
+- Object destruction.
+- Temporary lifetimes.
+- Reference validity.
+- Memory limits.
+- Reclamation.
+- Interaction with reflection objects.
+- Persistence of compile-time values.
+
+### **14.1 No runtime allocation leakage**
+
+Compile-time allocations MUST NOT implicitly become runtime allocations.
+
+If a compile-time value is emitted into the final binary, the compiler must explicitly materialize its permitted runtime representation.
+
+### **14.2 Compile-time storage limits**
+
+The compiler must account for:
+
+- Peak memory usage.
+- Number of allocated objects.
+- Total allocated bytes.
+- Maximum object size.
+- Recursion depth.
+- Evaluation stack usage.
+
+Limits must be deterministic or explicitly documented as implementation-defined resource policies.
+
+## **15. Determinism and reproducible builds**
+
+Reproducibility is a core requirement.
+
+Given identical:
+
+- Source inputs.
+- Declared dependencies.
+- Compiler version and configuration.
+- Target configuration.
+- Explicit compile-time inputs.
+
+The compiler must produce equivalent compilation outputs.
+
+Compile-time programs MUST NOT silently depend on:
+
+- Wall-clock time.
+- Randomness.
+- Host filesystem enumeration order.
+- Unspecified environment variables.
+- Unspecified locale.
+- Host CPU scheduling.
+- Process identifiers.
+- Unspecified network responses.
+- Nondeterministic iteration order.
+
+If nondeterministic inputs are supported, they must be explicitly declared and recorded as build inputs.
+
+### **15.1 Deterministic collections**
+
+Compile-time collections used in generated output must have defined iteration order when their iteration affects output.
+
+Hash-table iteration order, for example, cannot be allowed to affect generated declarations unless its ordering is explicitly specified.
+
+### **15.2 Build fingerprints**
+
+Compile-time outputs should be cacheable using a fingerprint of their complete declared inputs.
+
+The fingerprint must account for relevant:
+
+- Source files.
+- Macro definitions.
+- Macro inputs.
+- Compiler version.
+- Target configuration.
+- Compile-time dependencies.
+- Explicit capabilities and external inputs.
+
+The exact fingerprint algorithm belongs to the build-system specification.
+
+## **16. Termination and resource accounting**
+
+Compile-time execution is potentially adversarial.
+
+A compiler must not be required to execute arbitrary metaprograms indefinitely.
+
+### **16.1 Resource budgets**
+
+Compile-time execution must account for:
+
+| Resource                        | Required accounting           |
+| ------------------------------- | ----------------------------- |
+| Instruction or evaluation steps | Total execution work          |
+| Recursion depth                 | Nested calls                  |
+| Memory                          | Peak compile-time allocation  |
+| Expansion depth                 | Nested macro expansions       |
+| Generated tokens                | Total output syntax           |
+| Generated declarations          | Number of new declarations    |
+| Type instantiations             | Generic specialization growth |
+| Reflection operations           | Metadata inspection work      |
+| Diagnostic output               | Output volume                 |
+
+### **16.2 Resource exhaustion**
+
+Exceeding a configured budget must terminate the affected compile-time operation with a diagnostic.
+
+The compiler must not silently return partial generated code.
+
+### **16.3 Termination analysis**
+
+The language may support static termination checking for compile-time functions.
+
+However, a static proof of termination is not assumed for every permitted compile-time program.
+
+Operational limits remain mandatory even when termination analysis exists.
+
+### **16.4 Compilation denial of service**
+
+The implementation must consider malicious metaprograms designed to exhaust:
+
+- CPU time.
+- Memory.
+- Compiler threads.
+- Disk capacity.
+- Macro expansion capacity.
+- Type-checking resources.
+
+Resource limits must be enforceable independently of macro cooperation.
+
+## **17. Compile-time concurrency**
+
+Parallel compile-time evaluation may improve build performance.
+
+However, it introduces reproducibility and isolation requirements.
+
+If compile-time operations execute concurrently:
+
+- Results must not depend on scheduling.
+- Shared mutable state must be controlled.
+- Resource accounting must remain enforceable.
+- Diagnostics must be reproducibly ordered or have a specified ordering policy.
+- Compilation cache behavior must remain deterministic.
+
+Parallel execution MUST NOT introduce observable nondeterminism into generated program semantics.
+
+The exact compile-time concurrency model remains open.
+
+## **18. Build system integration**
+
+Compile-time execution must integrate with TTH-013 and the build-system architecture.
+
+The compiler must distinguish:
+
+- Source dependencies.
+- Compile-time dependencies.
+- Macro dependencies.
+- Generated source dependencies.
+- Runtime linking dependencies.
+- Host-side tools.
+- Target-side artifacts.
+
+A compile-time dependency may execute on the build host even when the resulting program targets another architecture.
+
+The compiler must not confuse host and target types, layouts, or ABI properties.
+
+### **18.1 Cross-compilation**
+
+Compile-time evaluation must explicitly identify which properties belong to:
+
+- The host compilation environment.
+- The target execution environment.
+
+For example, `size_of::<usize>()` in a target-dependent declaration must use the target's pointer width, not the host's.
+
+### **18.2 Incremental compilation**
+
+Compile-time artifacts must be invalidated when any relevant input changes.
+
+The compiler must avoid stale generated declarations.
+
+Incremental compilation must not change language semantics.
+
+## **19. Formal verification integration**
+
+Compile-time execution must preserve TTH-006 guarantees.
+
+The verifier must distinguish:
+
+- Proofs about compile-time programs.
+- Proofs performed by compile-time programs.
+- Proofs about generated runtime programs.
+- Proofs about compiler transformations.
+
+A macro's claim that generated code is safe is not itself evidence of safety.
+
+Generated code must pass the ordinary verification pipeline.
+
+### **19.1 Compile-time verification**
+
+Potential verification targets:
+
+- Termination.
+- Memory safety.
+- Type correctness.
+- Determinism.
+- Resource bounds.
+- Macro hygiene.
+- Generated-code invariants.
+- Reflection privacy.
+- Capability compliance.
+
+### **19.2 Trusted computing base**
+
+Compile-time execution introduces additional trusted components:
+
+- Constant evaluator.
+- Macro execution runtime.
+- Reflection implementation.
+- Syntax representation.
+- Code generation interface.
+- Compile-time memory manager.
+- Build dependency tracking.
+- Generated-source mapping.
+
+These components must be included in the relevant TTH-010 trusted computing base analysis.
+
+A procedural macro is not trusted merely because it executes during compilation.
+
+## **20. LLVM integration**
+
+Compile-time execution occurs before final LLVM code generation for the relevant declarations.
+
+The general pipeline is:
+
+1. Source parsing.
+2. Name resolution.
+3. Type checking.
+4. Compile-time evaluation and macro expansion.
+5. Generated declaration integration.
+6. Ownership, effect, and safety analysis.
+7. Formal verification where required.
+8. Tether IR construction.
+9. LLVM IR lowering.
+10. LLVM optimization and machine-code generation.
+
+The exact placement of individual passes may be refined by the compiler architecture.
+
+LLVM MUST NOT be responsible for Tether compile-time language semantics.
+
+LLVM optimization MUST NOT alter the meaning of already evaluated compile-time expressions.
+
+Tether MUST NOT implement a competing LLVM optimization framework to support metaprogramming.
+
+## **21. Diagnostics**
+
+Compile-time diagnostics must provide:
+
+- Error category.
+- Source location.
+- Compile-time call stack where available.
+- Macro expansion trace where applicable.
+- Relevant input values where safe to display.
+- Resource budget information for resource failures.
+- Generated-code provenance.
+- Capability violation details.
+
+Diagnostics must avoid exposing secrets from the host environment or unrelated build inputs.
+
+The compiler must distinguish user errors from compiler implementation failures.
+
+## **22. Standard library and compiler interfaces**
+
+Potential standard facilities:
+
+| Facility            | Purpose                                              |
+| ------------------- | ---------------------------------------------------- |
+| `const`             | Compile-time-capable declarations                    |
+| `const fn`          | Compile-time-capable functions                       |
+| `assert!`           | Compile-time assertion                               |
+| `size_of`           | Type size inspection                                 |
+| `align_of`          | Type alignment inspection                            |
+| `type_name`         | Type identity or diagnostic representation           |
+| `TypeInfo`          | Compile-time type metadata                           |
+| `TokenStream`       | Structured macro input/output                        |
+| `SyntaxTree`        | Structured syntax representation                     |
+| `Diagnostic`        | Compile-time diagnostic construction                 |
+| `MacroContext`      | Restricted macro execution context                   |
+| `CompileTimeResult` | Explicit compile-time success/failure representation |
+
+These names are provisional, not finalized API commitments.
+
+## **23. Required invariants**
+
+The following invariants are mandatory design targets.
+
+| ID              | Invariant                                                                         |
+| --------------- | --------------------------------------------------------------------------------- |
+| TTH-017-INV-001 | Compile-time and runtime execution domains are distinct                           |
+| TTH-017-INV-002 | Required compile-time expressions cannot silently fall back to runtime            |
+| TTH-017-INV-003 | Compile-time evaluation is independent of LLVM optimization level                 |
+| TTH-017-INV-004 | Compile-time values cannot escape without valid materialization                   |
+| TTH-017-INV-005 | Compile-time functions obey type-system restrictions                              |
+| TTH-017-INV-006 | Compile-time functions cannot access undeclared external resources                |
+| TTH-017-INV-007 | Constant evaluation follows specified arithmetic semantics                        |
+| TTH-017-INV-008 | Compile-time pointer operations preserve provenance                               |
+| TTH-017-INV-009 | Macro expansion is deterministic under identical declared inputs                  |
+| TTH-017-INV-010 | Macro expansion cannot bypass ordinary safety analysis                            |
+| TTH-017-INV-011 | Macro-generated identifiers obey defined hygiene rules                            |
+| TTH-017-INV-012 | Procedural macros cannot access unauthorized compiler state                       |
+| TTH-017-INV-013 | Compile-time execution is resource-bounded                                        |
+| TTH-017-INV-014 | Resource exhaustion cannot produce silently truncated output                      |
+| TTH-017-INV-015 | Generated declarations retain source provenance                                   |
+| TTH-017-INV-016 | Reflection obeys visibility and privacy constraints                               |
+| TTH-017-INV-017 | Host and target properties remain distinct                                        |
+| TTH-017-INV-018 | Incremental compilation invalidates stale compile-time artifacts                  |
+| TTH-017-INV-019 | Generated code undergoes ordinary Tether validation                               |
+| TTH-017-INV-020 | Compile-time failures cannot corrupt unrelated compiler state                     |
+| TTH-017-INV-021 | Compile-time execution cannot silently depend on nondeterministic inputs          |
+| TTH-017-INV-022 | Compile-time resource accounting remains enforceable during parallel execution    |
+| TTH-017-INV-023 | Compile-time execution is included in TTH-010 TCB analysis                        |
+| TTH-017-INV-024 | Compile-time semantics remain consistent across supported targets where specified |
+
+## **24. Required test suites**
+
+### **Constant evaluation**
+
+- TTH-017-TEST-001: Integer constant evaluation.
+- TTH-017-TEST-002: Boolean constant evaluation.
+- TTH-017-TEST-003: Floating-point constant evaluation.
+- TTH-017-TEST-004: Integer overflow behavior.
+- TTH-017-TEST-005: Division by zero.
+- TTH-017-TEST-006: Invalid shift behavior.
+- TTH-017-TEST-007: Recursive constant evaluation.
+- TTH-017-TEST-008: Compile-time nontermination.
+- TTH-017-TEST-009: Invalid constant pointer operations.
+- TTH-017-TEST-010: Target-dependent constant evaluation.
+
+### **Type system**
+
+- TTH-017-TEST-011: Compile-time type correctness.
+- TTH-017-TEST-012: Compile-time-only value escape.
+- TTH-017-TEST-013: Compile-time ownership violations.
+- TTH-017-TEST-014: Compile-time lifetime violations.
+- TTH-017-TEST-015: Compile-time generic argument evaluation.
+- TTH-017-TEST-016: Generic specialization recursion.
+- TTH-017-TEST-017: Type-level constraint validation.
+
+### **Macros**
+
+- TTH-017-TEST-018: Declarative macro expansion.
+- TTH-017-TEST-019: Macro hygiene.
+- TTH-017-TEST-020: Macro identifier collision.
+- TTH-017-TEST-021: Recursive macro expansion.
+- TTH-017-TEST-022: Expansion depth exhaustion.
+- TTH-017-TEST-023: Token count exhaustion.
+- TTH-017-TEST-024: Generated declaration type checking.
+- TTH-017-TEST-025: Generated declaration ownership checking.
+- TTH-017-TEST-026: Generated declaration effect checking.
+- TTH-017-TEST-027: Macro diagnostic source mapping.
+
+### **Procedural macro isolation**
+
+- TTH-017-TEST-028: Unauthorized filesystem access.
+- TTH-017-TEST-029: Unauthorized network access.
+- TTH-017-TEST-030: Unauthorized environment access.
+- TTH-017-TEST-031: Compiler state isolation.
+- TTH-017-TEST-032: Macro execution resource exhaustion.
+- TTH-017-TEST-033: Macro crash containment.
+- TTH-017-TEST-034: Explicit capability enforcement.
+
+### **Reflection and code generation**
+
+- TTH-017-TEST-035: Type reflection.
+- TTH-017-TEST-036: Field metadata reflection.
+- TTH-017-TEST-037: Private declaration access rejection.
+- TTH-017-TEST-038: Target-specific layout reflection.
+- TTH-017-TEST-039: Generated declaration identity.
+- TTH-017-TEST-040: Generated source provenance.
+- TTH-017-TEST-041: Generated code safety validation.
+
+### **Reproducibility and build integration**
+
+- TTH-017-TEST-042: Identical-input reproducibility.
+- TTH-017-TEST-043: Unspecified environment dependency rejection.
+- TTH-017-TEST-044: Nondeterministic collection iteration.
+- TTH-017-TEST-045: Compile-time dependency invalidation.
+- TTH-017-TEST-046: Incremental compilation consistency.
+- TTH-017-TEST-047: Cross-compilation host/target separation.
+- TTH-017-TEST-048: Parallel compile-time determinism.
+- TTH-017-TEST-049: Build fingerprint completeness.
+- TTH-017-TEST-050: Compiler resource exhaustion containment.
+
+## **25. Open design questions**
+
+These questions are intentionally unresolved.
+
+### **Compile-time execution model**
+
+| ID             | Question                                                                                                                             | Why it matters                                                                    |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| TTH-017-OQ-001 | Should compile-time execution use a restricted interpreter, a sandboxed native execution engine, or a hybrid architecture?           | Determines performance, isolation, portability, and implementation complexity     |
+| TTH-017-OQ-002 | Should `const fn` be the only compile-time function mechanism, or should Tether introduce a separate compile-time function category? | Determines the relationship between ordinary functions and compile-time execution |
+| TTH-017-OQ-003 | Should explicit compile-time blocks be supported?                                                                                    | Provides local compile-time computation without requiring a named function        |
+| TTH-017-OQ-004 | Should compile-time execution support unrestricted recursion subject to budgets, or require statically provable termination?         | Affects expressiveness and denial-of-service resistance                           |
+| TTH-017-OQ-005 | Should compile-time functions support floating-point arithmetic, and if so, which determinism guarantees apply?                      | Host/target floating-point differences can affect reproducibility                 |
+
+### **Types and generics**
+
+| ID             | Question                                                                                                                        | Why it matters                                                            |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| TTH-017-OQ-006 | Should compile-time-only types form a separate type category?                                                                   | Determines how compile-time values interact with the ordinary type system |
+| TTH-017-OQ-007 | Should arbitrary type-level computation be supported, or should type-level operations remain restricted to bounded expressions? | Determines type-system complexity and compilation cost                    |
+| TTH-017-OQ-008 | Should compile-time generic constraints use the ordinary type system, a dedicated constraint system, or both?                   | Affects generic expressiveness and solver integration                     |
+| TTH-017-OQ-009 | Should generic specialization be explicit, automatic, or controlled by compiler policy?                                         | Affects code size, performance, and predictable compilation               |
+| TTH-017-OQ-010 | Should compile-time evaluation permit references to runtime static declarations when their values are constant?                 | Affects constant evaluation, initialization, and provenance               |
+
+### **Reflection**
+
+| ID             | Question                                                                                                           | Why it matters                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| TTH-017-OQ-011 | Should reflection be structural, nominal, or support both models?                                                  | Determines what metaprograms can inspect                                |
+| TTH-017-OQ-012 | Should reflection expose private declarations within the defining module or only publicly accessible declarations? | Determines privacy boundaries                                           |
+| TTH-017-OQ-013 | Should reflection be available only during compilation, or should selected metadata be materializable at runtime?  | Affects binary size and runtime reflection capabilities                 |
+| TTH-017-OQ-014 | Should reflection expose exact target layout, compiler-independent layout contracts, or both?                      | Affects portability and ABI-sensitive code                              |
+| TTH-017-OQ-015 | Should reflection expose function bodies and implementation details, or only declaration metadata?                 | Affects compiler complexity, encapsulation, and incremental compilation |
+
+### **Macro architecture**
+
+| ID             | Question                                                                                                                     | Why it matters                                                     |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| TTH-017-OQ-016 | Should Tether support declarative macros, procedural macros, or both?                                                        | Determines metaprogramming expressiveness and implementation scope |
+| TTH-017-OQ-017 | Should procedural macros be written in Tether itself, Rust, or a dedicated restricted macro language?                        | Determines toolchain integration and trust boundaries              |
+| TTH-017-OQ-018 | Should procedural macros receive token streams, structured syntax trees, semantic ASTs, or multiple interfaces?              | Determines macro ergonomics and semantic coupling                  |
+| TTH-017-OQ-019 | What exact hygiene model should Tether adopt?                                                                                | Determines identifier resolution and capture behavior              |
+| TTH-017-OQ-020 | Should macros be allowed to generate modules, packages, and compilation units, or only declarations within an existing unit? | Affects build graph construction and compilation phases            |
+| TTH-017-OQ-021 | Should macro expansion order be strictly defined, dependency-driven, or partially unspecified?                               | Affects reproducibility and macro interaction                      |
+| TTH-017-OQ-022 | Should macros be allowed to invoke other macros dynamically?                                                                 | Affects expansion complexity and dependency tracking               |
+
+### **Isolation and capabilities**
+
+| ID             | Question                                                                                                                          | Why it matters                                          |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| TTH-017-OQ-023 | Should procedural macros execute in a separate process, a sandboxed virtual machine, or an in-process restricted runtime?         | Determines security isolation and performance           |
+| TTH-017-OQ-024 | Should procedural macros have filesystem access by default, no filesystem access, or explicitly declared read/write capabilities? | Determines build reproducibility and supply-chain risk  |
+| TTH-017-OQ-025 | Should network access be categorically prohibited during ordinary compilation?                                                    | Determines hermeticity and dependency security          |
+| TTH-017-OQ-026 | Should macros be able to inspect environment variables when explicitly declared as inputs?                                        | Affects configuration flexibility and cache correctness |
+| TTH-017-OQ-027 | Should compile-time external inputs be recorded in a machine-readable build manifest?                                             | Enables reproducibility and auditability                |
+
+### **Resources and execution**
+
+| ID             | Question                                                                                                     | Why it matters                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| TTH-017-OQ-028 | Should compile-time budgets be globally configured, per macro, per compilation unit, or hierarchically?      | Determines resource isolation and fairness          |
+| TTH-017-OQ-029 | Should resource exhaustion always be a hard compilation error, or should selected budgets be overridable?    | Balances security and large metaprograms            |
+| TTH-017-OQ-030 | Should compile-time execution support parallel evaluation?                                                   | Affects build performance and determinism           |
+| TTH-017-OQ-031 | Should compile-time diagnostics have deterministic ordering across parallel builds?                          | Affects reproducible developer output               |
+| TTH-017-OQ-032 | Should compile-time memory be garbage-collected, arena-allocated, explicitly managed, or use a hybrid model? | Affects evaluator implementation and memory bounds  |
+| TTH-017-OQ-033 | Should compile-time programs have a formal resource-cost model?                                              | Enables stronger guarantees for bounded compilation |
+
+### **Build system and verification**
+
+| ID             | Question                                                                                                                     | Why it matters                                                  |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| TTH-017-OQ-034 | Should compile-time dependencies be declared separately from ordinary package dependencies?                                  | Improves dependency isolation and build graph precision         |
+| TTH-017-OQ-035 | Should generated artifacts be persisted between builds or regenerated from source every time?                                | Affects build speed and artifact integrity                      |
+| TTH-017-OQ-036 | Should generated source be directly inspectable and exportable by standard tooling?                                          | Affects debugging, auditing, and tooling interoperability       |
+| TTH-017-OQ-037 | Should compile-time programs be subject to the same formal verification requirements as runtime programs?                    | Determines the verification boundary                            |
+| TTH-017-OQ-038 | Should compile-time termination and resource bounds be formally provable requirements for a restricted verification profile? | Enables stronger build-time guarantees                          |
+| TTH-017-OQ-039 | Should macro packages require explicit trust declarations or verification metadata?                                          | Affects dependency trust and supply-chain security              |
+| TTH-017-OQ-040 | Should compile-time execution be available in every Tether compilation profile, or be configurable by profile?               | Affects portability, security, and minimal compiler deployments |
+
+## **26. Cross-specification dependencies**
+
+TTH-017 depends on the following specifications:
+
+| Specification | Dependency                                               |
+| ------------- | -------------------------------------------------------- |
+| TTH-001       | Language philosophy and safety guarantees                |
+| TTH-002       | Lexical structure and grammar                            |
+| TTH-003       | Type system                                              |
+| TTH-004       | Ownership, borrowing, and lifetimes                      |
+| TTH-005       | Memory model and provenance                              |
+| TTH-006       | Contracts and formal verification                        |
+| TTH-007       | Effects and execution semantics                          |
+| TTH-009       | Compile-time failure and diagnostic semantics            |
+| TTH-010       | Unsafe operations and trusted computing base             |
+| TTH-013       | Modules, packages, and compilation units                 |
+| TTH-016       | Control flow, pattern matching, and expression semantics |
+
+TTH-017 also constrains later specifications involving attributes, generics, reflection, build scripts, compiler plugins, and generated interfaces.
+
+## **27. Completion criteria**
+
+TTH-017 cannot be considered finalized until:
+
+1. Compile-time and runtime execution boundaries are precisely specified.
+2. Compile-time function semantics are fully defined.
+3. Compile-time types and values have explicit rules.
+4. Constant evaluation has deterministic semantics.
+5. Macro expansion and hygiene are formally specified.
+6. Procedural macro isolation is defined.
+7. Reflection access and privacy rules are established.
+8. Resource budgets are enforceable.
+9. Build reproducibility is specified.
+10. Cross-compilation semantics are unambiguous.
+11. Generated code is fully integrated into ordinary safety and verification analysis.
+12. The compile-time execution environment is included in the TCB analysis.
+
+# TTH-018: Standard Library and Runtime
+
+**Status:** Proposed  
+**Specification ID:** TTH-018  
+**Title:** Standard Library and Runtime  
+**Dependencies:** TTH-001 through TTH-017  
+**Implementation backend:** LLVM  
+**Language:** Tether
+
+---
+
+## 1. Purpose
+
+TTH-018 specifies the architecture, semantics, interfaces, and implementation requirements of the Tether standard library and runtime.
+
+The standard library provides reusable abstractions and services for Tether programs. The runtime provides the execution infrastructure required by a particular target and deployment environment.
+
+The design must support:
+
+- Kernel development.
+- Operating-system development.
+- Embedded systems.
+- Bare-metal firmware.
+- Freestanding applications.
+- Hosted applications.
+- Multithreaded applications.
+- Real-time and latency-sensitive software.
+- Hardware and device programming.
+- Applications requiring formal verification.
+- Applications requiring minimal binary size and memory consumption.
+
+The standard library must not impose unnecessary runtime dependencies on programs that do not require them.
+
+The runtime must not assume that every Tether program executes under a conventional operating system.
+
+### 1.1 Fundamental requirements
+
+1. Standard-library functionality MUST have explicit dependencies.
+2. Runtime services MUST be independently configurable.
+3. Allocation MUST NOT occur implicitly unless an explicitly selected API contract permits it.
+4. Blocking, scheduling, synchronization, and I/O MUST be governed by TTH-007 and TTH-008.
+5. Memory operations MUST preserve TTH-004 and TTH-005 guarantees.
+6. Failure behavior MUST follow TTH-009.
+7. Unsafe implementation details MUST be governed by TTH-010.
+8. Compile-time functionality MUST follow TTH-017.
+9. LLVM MUST remain responsible for backend optimization and machine-code generation.
+10. A program MUST NOT be required to link an entire runtime merely because it uses the language.
+
+The design target is a standard library that can support large systems without forcing small systems to carry the cost of abstractions they do not use.
+
+---
+
+## 2. Scope
+
+This specification governs:
+
+1. Standard-library architecture and distribution.
+2. Core language-adjacent facilities.
+3. Memory allocation interfaces.
+4. Collections and container abstractions.
+5. Text, strings, and formatting.
+6. Synchronization primitives.
+7. Threads, tasks, and asynchronous execution support.
+8. Input/output abstractions.
+9. Filesystem interfaces.
+10. Networking interfaces.
+11. Time and clock facilities.
+12. Randomness and entropy interfaces.
+13. Process and environment abstractions.
+14. Diagnostics, logging, and panic infrastructure.
+15. Platform and hardware interfaces.
+16. Runtime initialization and shutdown.
+17. Entry points and startup.
+18. Runtime linking and composition.
+19. Runtime configuration and execution profiles.
+20. Standard-library testing and conformance.
+21. Runtime security and trusted computing base integration.
+
+This specification does not define the complete semantics of ownership, allocation, effects, atomics, error handling, or concurrency. It defines the standard-library and runtime contracts built on those specifications.
+
+---
+
+## 3. Architectural separation
+
+Tether separates three major layers.
+
+### 3.1 Language and compiler
+
+The language and compiler provide:
+
+- Primitive types.
+- Type checking.
+- Ownership and borrowing enforcement.
+- Lifetime analysis.
+- Effect checking.
+- Compile-time evaluation.
+- Constant evaluation.
+- Safety enforcement.
+- Lowering to LLVM IR.
+- Backend integration.
+
+These capabilities do not depend on the standard library.
+
+### 3.2 Standard library
+
+The standard library provides reusable, documented interfaces and implementations.
+
+Examples include:
+
+- `Option<T>`
+- `Result<T, E>`
+- Collections.
+- String abstractions.
+- Iterators.
+- Allocator interfaces.
+- Synchronization primitives.
+- I/O abstractions.
+- Filesystem and networking interfaces.
+- Platform-independent utility facilities.
+
+The standard library may depend on runtime services, but the dependency must be explicit.
+
+### 3.3 Runtime
+
+The runtime provides target-dependent execution services.
+
+Potential runtime components include:
+
+- Program startup.
+- Runtime initialization.
+- Stack initialization and support.
+- Memory allocator integration.
+- Thread-local storage.
+- Panic handling.
+- Task execution.
+- Thread support.
+- Synchronization implementation.
+- Operating-system integration.
+- Platform-specific I/O.
+- Shutdown and termination.
+
+A runtime component MUST NOT be introduced into a binary merely because another unrelated library component is present.
+
+### 3.4 Dependency direction
+
+The intended dependency direction is:
+
+```text
+           Tether Language
+                  |
+           Tether Compiler
+                  |
+          Standard Library
+                  |
+        Runtime Service Interfaces
+                  |
+        Target Runtime Components
+                  |
+       Operating System / Firmware
+                  |
+               Hardware
+```
+
+This is a conceptual dependency model, not a requirement that every program use every layer.
+
+Freestanding programs may provide their own implementations of runtime interfaces.
+
+---
+
+## 4. Standard-library architecture
+
+The standard library SHOULD be distributed as independently usable components.
+
+A program must be able to select a minimal subset of the library without linking unrelated functionality.
+
+### 4.1 Proposed library components
+
+| Component | Responsibility | Default runtime dependency |
+|---|---|---|
+| `core` | Fundamental types, traits, errors, slices, and basic abstractions | None |
+| `alloc` | Dynamic allocation interfaces and owning allocation types | Allocator provider |
+| `collections` | General-purpose collections | Depends on allocation strategy |
+| `text` | String and text processing | Allocation optional |
+| `fmt` | Formatting abstractions | None for sink-based formatting |
+| `sync` | Synchronization abstractions | Target synchronization support |
+| `task` | Task and execution abstractions | Executor or scheduler provider |
+| `thread` | Thread abstractions | Thread provider |
+| `io` | General input/output interfaces | I/O provider |
+| `fs` | Filesystem interfaces | Filesystem provider |
+| `net` | Networking interfaces | Network provider |
+| `time` | Clock and duration abstractions | Clock provider for observations |
+| `random` | Randomness interfaces | Entropy provider where required |
+| `process` | Process and environment abstractions | Hosted process provider |
+| `diagnostics` | Diagnostic records and reporting interfaces | Output provider optional |
+| `platform` | Platform-specific facilities | Target-specific |
+| `hardware` | Hardware and device abstractions | Target-specific |
+| `test` | Test and assertion facilities | Test harness optional |
+
+These are proposed logical components. Their final packaging, namespace rules, and dependency relationships remain subject to TTH-013.
+
+### 4.2 Dependency minimization
+
+A library component MUST declare its direct dependencies.
+
+The compiler and linker SHOULD be able to remove unused components without changing program semantics.
+
+Dead-code elimination MUST NOT be used as a substitute for correct dependency declarations.
+
+The build system must distinguish:
+
+- Compile-time dependencies.
+- Runtime dependencies.
+- Link-time dependencies.
+- Optional platform dependencies.
+- Development-only dependencies.
+
+### 4.3 No mandatory monolithic library
+
+Tether MUST NOT require every program to link:
+
+- A heap allocator.
+- A thread scheduler.
+- A filesystem implementation.
+- A networking stack.
+- An asynchronous executor.
+- A dynamic loader.
+- A hosted process environment.
+
+A minimal program must be able to use language fundamentals without carrying these services.
+
+---
+
+## 5. Core library
+
+The `core` component provides fundamental abstractions that do not require an operating system or general-purpose dynamic allocator.
+
+### 5.1 Required facilities
+
+Candidate core facilities include:
+
+- `Option<T>`
+- `Result<T, E>`
+- `ControlFlow<B, C>`
+- `Ordering`
+- `Range<T>`
+- `RangeInclusive<T>`
+- `Slice`
+- `str`
+- Reference and pointer abstractions.
+- Iterator traits.
+- Comparison traits.
+- Conversion traits.
+- Numeric traits.
+- Operator traits.
+- Fundamental formatting interfaces.
+- Compile-time type and layout utilities.
+- Fundamental error abstractions.
+
+The exact type and trait inventory is not finalized here.
+
+### 5.2 Allocation independence
+
+Core functionality MUST NOT require a general-purpose heap allocator.
+
+Operations that can be expressed without allocation SHOULD have allocation-free implementations.
+
+APIs that require allocation must be exposed through an allocation-dependent component or explicitly accept an allocator.
+
+### 5.3 Fundamental types
+
+Primitive types are language facilities rather than ordinary library-defined types.
+
+The standard library may provide traits, methods, and utilities associated with primitive types, but it MUST NOT redefine their fundamental representation or semantics.
+
+### 5.4 Panic independence
+
+Core APIs must distinguish operations that can fail through a returned error from operations that invoke panic behavior.
+
+The presence of a core abstraction MUST NOT imply that panic handling or unwinding is available.
+
+---
+
+## 6. Allocation library
+
+The `alloc` component provides allocation-aware abstractions.
+
+It is separate from `core`.
+
+### 6.1 Explicit allocation
+
+Allocation APIs must identify the allocation resource they use.
+
+Conceptual example:
+
+```rust
+let buffer: Result<Vec<u8>, AllocError> =
+    Vec::try_with_capacity_in(4096, allocator);
+```
+
+The exact API is provisional.
+
+An allocation operation must specify:
+
+- Allocation domain.
+- Requested size.
+- Required alignment.
+- Initialization state.
+- Allocator identity.
+- Failure behavior.
+- Deallocation responsibility.
+- Any relevant execution-context restrictions.
+
+### 6.2 Allocator interface
+
+The standard library must define an allocator abstraction.
+
+A conceptual interface:
+
+```rust
+unsafe trait Allocator {
+    unsafe fn allocate(
+        &self,
+        layout: Layout
+    ) -> Result<NonNull<[u8]>, AllocError>;
+
+    unsafe fn deallocate(
+        &self,
+        pointer: NonNull<u8>,
+        layout: Layout
+    );
+}
+```
+
+This is illustrative. The final interface must comply with TTH-004, TTH-005, TTH-007, and TTH-010.
+
+An allocator implementation must establish:
+
+- Valid allocation alignment.
+- Correct allocation extent.
+- Correct deallocation pairing.
+- Valid allocation identity.
+- No invalid overlapping allocations.
+- Correct concurrency behavior.
+- Defined exhaustion behavior.
+
+### 6.3 Allocator selection
+
+The language must distinguish allocator selection from allocation itself.
+
+Potential mechanisms:
+
+- Explicit allocator arguments.
+- Allocator parameters on containers.
+- Scoped allocator capabilities.
+- Region allocators.
+- Dedicated static allocators.
+- Runtime-provided default allocators.
+
+An implicit global allocator MUST NOT be assumed by every allocation-capable API.
+
+### 6.4 Standard allocation abstractions
+
+Potential allocation-dependent types:
+
+- `Box<T>`
+- `Vec<T, A>`
+- `String<A>`
+- `Arc<T, A>`
+- `Rc<T, A>`
+- `BTreeMap<K, V, A>`
+- `BTreeSet<T, A>`
+- `HashMap<K, V, S, A>`
+- `HashSet<T, S, A>`
+
+The allocator parameters and exact type inventory remain open.
+
+### 6.5 Allocation failure
+
+Allocation failure must have explicit semantics.
+
+The library must distinguish:
+
+- Capacity overflow.
+- Out-of-memory.
+- Invalid alignment.
+- Allocation-domain exhaustion.
+- Resource quota exhaustion.
+- Unsupported allocation domain.
+- Allocator implementation failure.
+
+The standard library MUST NOT silently substitute a different allocation domain.
+
+A kernel allocator failure must not silently fall back to a hosted user-space allocator, for example.
+
+### 6.6 Bounded allocation
+
+The standard library SHOULD provide facilities for bounded allocation:
+
+- Fixed-capacity vectors.
+- Fixed-capacity queues.
+- Static buffers.
+- Region-backed collections.
+- Pool-backed collections.
+- Stack-backed temporary storage.
+
+These are especially relevant to interrupt, boot, kernel, and real-time contexts.
+
+### 6.7 Allocation effects
+
+Allocation operations must declare the appropriate TTH-007 effects.
+
+Containers MUST account for allocation and deallocation performed internally.
+
+A convenience method that reallocates storage is still an allocation-affecting operation even when the allocation is not visible in its surface syntax.
+
+---
+
+## 7. Collections
+
+The `collections` component provides common data structures.
+
+### 7.1 General requirements
+
+Every collection must document:
+
+- Time complexity.
+- Auxiliary memory complexity.
+- Allocation behavior.
+- Ownership behavior.
+- Iterator invalidation rules.
+- Ordering guarantees.
+- Concurrency guarantees.
+- Failure behavior.
+- Amortized complexity where applicable.
+
+Asymptotic complexity claims must describe the relevant operation and assumptions.
+
+### 7.2 Candidate collections
+
+| Structure | Intended use |
+|---|---|
+| `Vec<T>` | Contiguous dynamically sized sequence |
+| `VecDeque<T>` | Double-ended sequence |
+| `LinkedList<T>` | Linked sequence where required |
+| `BinaryHeap<T>` | Priority queue |
+| `BTreeMap<K, V>` | Ordered key-value storage |
+| `BTreeSet<T>` | Ordered set |
+| `HashMap<K, V>` | Hash-based key-value storage |
+| `HashSet<T>` | Hash-based set |
+| `SmallVec<T, N>` | Inline storage with optional overflow storage |
+| `FixedVec<T, N>` | Fixed-capacity sequence |
+| `ArrayVec<T, N>` | Array-backed bounded sequence |
+| `RingBuffer<T, N>` | Fixed-capacity circular storage |
+
+The standard library must not imply that every collection is appropriate for every execution context.
+
+### 7.3 Deterministic behavior
+
+Ordered collections must define iteration order.
+
+Hash-based collections must document whether iteration order is deterministic.
+
+A hash table whose iteration order depends on randomized seeding must not be treated as a deterministic serialization source.
+
+### 7.4 Concurrency
+
+Ordinary collections are not automatically thread-safe.
+
+Concurrent access must obey TTH-008.
+
+The standard library may provide specialized concurrent collections, but these must document:
+
+- Atomicity.
+- Synchronization.
+- Progress guarantees.
+- Reclamation behavior.
+- Memory-ordering requirements.
+- Linearization points where applicable.
+
+### 7.5 Kernel and real-time collections
+
+The library SHOULD provide bounded variants where allocation unpredictability or unbounded operation time would be unsuitable.
+
+Their capacity exhaustion semantics must be explicit.
+
+---
+
+## 8. Text, strings, and formatting
+
+The `text` and `fmt` components provide text handling and formatting.
+
+### 8.1 String representation
+
+String abstractions must define:
+
+- Encoding.
+- Validity requirements.
+- Length representation.
+- Ownership.
+- Mutability.
+- Null-termination behavior.
+- Conversion semantics.
+- Error behavior.
+
+A string abstraction MUST NOT silently assume that arbitrary byte sequences are valid text.
+
+### 8.2 Byte strings
+
+The standard library must provide byte-oriented string facilities.
+
+Byte data and validated text must remain distinguishable.
+
+Binary protocols, device buffers, and arbitrary file contents must not require text decoding.
+
+### 8.3 Formatting
+
+Formatting facilities SHOULD support writing into a caller-provided sink.
+
+Example:
+
+```rust
+fn write_status(
+    output: &mut impl fmt::Write
+) -> fmt::Result {
+    output.write_str("system ready")
+}
+```
+
+Formatting MUST NOT implicitly allocate when writing to a caller-provided fixed-capacity or streaming sink.
+
+### 8.4 Formatting determinism
+
+Formatting must specify:
+
+- Numeric formatting behavior.
+- Floating-point formatting behavior.
+- Locale behavior.
+- Unicode handling.
+- Error behavior.
+- Output encoding.
+
+Default formatting MUST NOT depend on an unspecified host locale.
+
+### 8.5 C interoperability
+
+C string interfaces must follow TTH-011.
+
+A Tether string MUST NOT be assumed to be interchangeable with a C null-terminated string.
+
+---
+
+## 9. Synchronization library
+
+The `sync` component provides synchronization abstractions defined by TTH-008.
+
+### 9.1 Candidate primitives
+
+- `Mutex<T>`
+- `RwLock<T>`
+- `SpinLock<T>`
+- `Semaphore`
+- `Barrier`
+- `Condvar`
+- `Once`
+- `OnceLock<T>`
+- `AtomicBool`
+- `AtomicUsize`
+- `AtomicPtr<T>`
+
+This component must not redefine atomic semantics or memory ordering.
+
+### 9.2 Lock contracts
+
+Each lock type must document:
+
+- Acquisition behavior.
+- Release behavior.
+- Reentrancy.
+- Fairness guarantees.
+- Recursive acquisition behavior.
+- Blocking behavior.
+- Interrupt safety.
+- Priority inversion behavior.
+- Lock poisoning behavior, if supported.
+- Execution-context restrictions.
+
+A mutex is not automatically safe in an interrupt handler.
+
+A spinlock is not automatically appropriate for every kernel critical section.
+
+### 9.3 Guards
+
+Safe lock APIs SHOULD represent access rights through guard objects.
+
+Guard destruction must release the associated lock according to its contract.
+
+Guard lifetime must prevent invalid concurrent access.
+
+### 9.4 Memory ordering
+
+Synchronization implementations must use valid TTH-008 ordering semantics.
+
+Architecture-specific optimizations are permitted only when their observable behavior conforms to the language memory model.
+
+### 9.5 Reclamation
+
+Concurrent collection implementations must use a valid reclamation strategy.
+
+Object destruction and storage reclamation remain distinct operations.
+
+---
+
+## 10. Thread and task libraries
+
+The `thread` and `task` components provide execution abstractions.
+
+### 10.1 Thread support
+
+A thread abstraction may provide:
+
+- Thread creation.
+- Thread joining.
+- Thread identity.
+- Thread-local storage.
+- Thread naming.
+- Affinity configuration.
+- Stack configuration.
+- Thread termination status.
+
+Each facility must declare its runtime and platform dependencies.
+
+### 10.2 Task support
+
+Tasks are execution units governed by TTH-008.
+
+The task library may provide:
+
+- Task creation.
+- Task submission.
+- Task joining.
+- Task cancellation.
+- Task result retrieval.
+- Task-local storage.
+- Task scheduling interfaces.
+
+Task creation MUST explicitly account for resource allocation and effects.
+
+### 10.3 Scheduling
+
+The standard library MUST NOT silently impose one universal scheduling policy.
+
+A runtime may provide scheduling implementations, but their policies and guarantees must be documented.
+
+Potential policies include:
+
+- Fixed-priority scheduling.
+- Round-robin scheduling.
+- Fair-share scheduling.
+- Deadline scheduling.
+- Work-stealing scheduling.
+- Cooperative scheduling.
+
+The existence of a task abstraction does not guarantee preemption, fairness, or real-time deadlines.
+
+### 10.4 Async execution
+
+Async functions and futures must follow TTH-007 and TTH-008.
+
+The standard library must distinguish:
+
+- Future construction.
+- Future polling.
+- Suspension.
+- Waking.
+- Cancellation.
+- Completion.
+- Destruction.
+
+Creating a future MUST NOT imply that it is executing.
+
+An executor is an explicit runtime service.
+
+A program that uses futures but does not require an executor must remain possible.
+
+### 10.5 Blocking and suspension
+
+Blocking operations must declare the appropriate effects and execution-context restrictions.
+
+An operation that blocks a thread must not be presented as equivalent to an operation that suspends a task.
+
+---
+
+## 11. Input/output library
+
+The `io` component defines general-purpose I/O abstractions.
+
+### 11.1 Interfaces
+
+Potential interfaces include:
+
+- `Read`
+- `Write`
+- `Seek`
+- `Flush`
+- `ReadAt`
+- `WriteAt`
+- `AsyncRead`
+- `AsyncWrite`
+
+The final trait and method structure remains open.
+
+### 11.2 Explicit I/O
+
+I/O operations must declare their effects and capabilities.
+
+A generic output interface must not secretly acquire access to a global console.
+
+A generic input interface must not assume that a terminal exists.
+
+### 11.3 Partial operations
+
+Read and write APIs must define behavior for partial completion.
+
+A successful write need not imply that all requested bytes were written unless the interface explicitly guarantees it.
+
+The library must distinguish:
+
+- EOF.
+- Temporary unavailability.
+- Interrupted operation.
+- Partial completion.
+- Permanent failure.
+- Invalid input.
+- Unsupported operation.
+
+### 11.4 Buffering
+
+Buffering must be explicit or governed by a clearly documented abstraction.
+
+A buffered writer must specify:
+
+- Buffer allocation.
+- Flush behavior.
+- Error reporting.
+- Destruction behavior.
+- Whether data may remain unwritten after destruction.
+
+A destructor MUST NOT be treated as a reliable mechanism for reporting fallible I/O completion.
+
+### 11.5 Device and hardware I/O
+
+MMIO and device access must follow TTH-005.
+
+Ordinary I/O abstractions MUST NOT erase the distinction between:
+
+- File-backed I/O.
+- Stream I/O.
+- MMIO.
+- DMA.
+- Device queues.
+- Memory-mapped storage.
+
+---
+
+## 12. Filesystem library
+
+The `fs` component provides filesystem abstractions for targets that support filesystem services.
+
+### 12.1 Filesystem independence
+
+Filesystem functionality must be optional.
+
+A freestanding program must not require a filesystem implementation.
+
+The library must distinguish filesystem interfaces from any particular filesystem implementation.
+
+### 12.2 Candidate facilities
+
+- File handles.
+- Directory iteration.
+- Metadata queries.
+- File creation and deletion.
+- File reads and writes.
+- File mapping.
+- Permissions.
+- Path manipulation.
+- Filesystem mounting.
+- Synchronization and flush operations.
+
+### 12.3 Path semantics
+
+Path handling must specify:
+
+- Encoding.
+- Component separation.
+- Root representation.
+- Relative versus absolute paths.
+- Normalization.
+- Case sensitivity.
+- Invalid component behavior.
+- Platform-specific path behavior.
+
+The library must not silently assume that path syntax is identical across operating systems.
+
+### 12.4 Security
+
+Filesystem interfaces must respect capability and permission boundaries.
+
+A path string alone is not authorization to access the corresponding resource.
+
+The library should support capability-oriented access using explicitly obtained directory or filesystem handles.
+
+### 12.5 Asynchronous filesystem operations
+
+Asynchronous filesystem operations must distinguish completion from submission.
+
+Cancellation MUST NOT imply that the underlying operation has been canceled unless the provider confirms cancellation.
+
+---
+
+## 13. Networking library
+
+The `net` component provides networking abstractions when the target supplies networking services.
+
+### 13.1 Candidate facilities
+
+- Socket abstractions.
+- Address types.
+- TCP streams.
+- UDP datagrams.
+- Network interfaces.
+- Routing information.
+- Network configuration.
+- Asynchronous networking interfaces.
+- Protocol-independent transport interfaces.
+
+Protocol implementations and network stacks may be separate packages.
+
+### 13.2 Network independence
+
+Networking functionality MUST NOT be required by the core library.
+
+A kernel or embedded target may supply a custom network provider.
+
+### 13.3 Resource and failure semantics
+
+Networking interfaces must document:
+
+- Socket lifetime.
+- Buffer ownership.
+- Partial reads and writes.
+- Connection state.
+- Timeout behavior.
+- Cancellation semantics.
+- Resource exhaustion.
+- Address and protocol validation.
+
+### 13.4 Security
+
+The standard library must distinguish transport availability from transport security.
+
+A socket API alone does not provide encryption, peer authentication, or protocol-level security.
+
+Security abstractions must make their guarantees explicit.
+
+---
+
+## 14. Time library
+
+The `time` component provides duration, clock, and timestamp abstractions.
+
+### 14.1 Duration
+
+Duration arithmetic must have defined overflow behavior.
+
+Durations must not be confused with absolute timestamps.
+
+### 14.2 Clock sources
+
+The library must distinguish:
+
+- Monotonic clocks.
+- Wall clocks.
+- Hardware clocks.
+- CPU cycle counters.
+- Virtualized clocks.
+- Target-specific timers.
+
+Clock reads are observable effects governed by TTH-007.
+
+### 14.3 Monotonicity
+
+A monotonic clock must provide its documented monotonicity guarantee.
+
+A wall clock may change because of synchronization, administrative adjustment, or platform behavior.
+
+Code requiring elapsed-time measurement must not silently substitute an adjustable wall clock.
+
+### 14.4 Resolution and accuracy
+
+Clock interfaces must distinguish:
+
+- Nominal resolution.
+- Actual accuracy.
+- Read latency.
+- Drift characteristics.
+- Synchronization guarantees.
+
+The API must not imply that timestamp precision equals measurement accuracy.
+
+### 14.5 Timers
+
+Timer facilities must document:
+
+- Expiration semantics.
+- Clock source.
+- Scheduling behavior.
+- Cancellation.
+- Resolution.
+- Coalescing.
+- Execution-context restrictions.
+
+A timer does not inherently guarantee that a task will run at its expiration instant.
+
+---
+
+## 15. Randomness and entropy
+
+The `random` component provides random-number and entropy abstractions.
+
+### 15.1 Distinct requirements
+
+The standard library must distinguish:
+
+- Deterministic pseudorandom generation.
+- Cryptographically secure pseudorandom generation.
+- Hardware entropy sources.
+- Operating-system entropy providers.
+- Explicitly seeded generators.
+
+### 15.2 No implicit entropy assumptions
+
+A target must not be assumed to possess an entropy source.
+
+Operations requiring entropy must declare the relevant effect and provider dependency.
+
+### 15.3 Determinism
+
+Deterministic generators must produce specified output sequences for defined inputs and algorithms.
+
+Cryptographic generators must document their security assumptions and initialization requirements.
+
+### 15.4 Failure
+
+Entropy acquisition may fail.
+
+The library must not silently replace failed secure entropy acquisition with a predictable source while preserving an API contract that claims cryptographic security.
+
+---
+
+## 16. Process and environment library
+
+The `process` component provides hosted-process abstractions.
+
+Potential functionality:
+
+- Process creation.
+- Process termination.
+- Exit status.
+- Command-line arguments.
+- Environment variables.
+- Standard input.
+- Standard output.
+- Standard error.
+- Process identity.
+- Signals or equivalent platform notifications.
+- Child-process management.
+
+This component is optional.
+
+A kernel, firmware image, or freestanding program may have no process abstraction.
+
+Environment access must be explicit and governed by TTH-007 effects.
+
+Process creation must account for operating-system resources, authority, and failure behavior.
+
+---
+
+## 17. Diagnostics and logging
+
+Diagnostics must be usable in environments that lack ordinary console output.
+
+### 17.1 Diagnostic records
+
+The library SHOULD provide structured diagnostic records.
+
+Potential fields:
+
+- Severity.
+- Message identifier.
+- Source location.
+- Timestamp, when available.
+- Execution context.
+- CPU or processor identity, when available.
+- Task or thread identifier, when available.
+- Error category.
+- Associated structured fields.
+
+Diagnostic construction MUST NOT require heap allocation by default.
+
+### 17.2 Logging sinks
+
+Logging should operate through explicit sinks.
+
+Potential sinks:
+
+- Serial port.
+- Console.
+- Kernel ring buffer.
+- Memory buffer.
+- File.
+- Network transport.
+- Debugging interface.
+- Hardware trace facility.
+
+The logging subsystem must not assume that a process-wide global logger exists.
+
+### 17.3 Logging effects
+
+Logging is observable behavior.
+
+It must be accounted for by TTH-007 effects.
+
+A function declared as pure MUST NOT silently log.
+
+### 17.4 Interrupt and panic logging
+
+Interrupt-safe and panic-safe logging require bounded, nonblocking implementations.
+
+Ordinary formatted logging must not be assumed safe in NMI, interrupt, or double-panic contexts.
+
+A minimal emergency diagnostic path SHOULD be independently available.
+
+---
+
+## 18. Panic and failure runtime
+
+The panic runtime provides the platform mechanisms needed to handle TTH-009 panic behavior.
+
+### 18.1 Panic mechanism
+
+The runtime must support the selected language panic policy.
+
+Potential policies include:
+
+- Unwinding.
+- Aborting.
+- Halting.
+- Target-specific termination.
+
+This specification does not choose the global default.
+
+### 18.2 Panic handler
+
+The runtime must define an interface for panic handling.
+
+A conceptual interface:
+
+```rust
+fn panic_handler(info: &PanicInfo) -> !;
+```
+
+The exact signature and handler installation mechanism are provisional.
+
+### 18.3 Panic information
+
+Panic information may contain:
+
+- Panic location.
+- Message or message identifier.
+- Current execution context.
+- Relevant task identity.
+- Panic cause metadata.
+- Available backtrace information.
+
+Panic reporting must be possible without requiring allocation.
+
+### 18.4 Double panic
+
+The runtime must implement the TTH-009 double-panic policy.
+
+A second panic during cleanup or panic handling must not trigger uncontrolled recursive failure handling.
+
+### 18.5 Panic in restricted contexts
+
+Panic handling must account for interrupt, NMI, boot, shutdown, and other restricted contexts.
+
+A panic handler that blocks, allocates, or depends on a scheduler must not automatically be used in contexts where those operations are prohibited.
+
+---
+
+## 19. Runtime architecture
+
+### 19.1 Component-based runtime
+
+The Tether runtime is composed of independently selectable services.
+
+Candidate components:
+
+| Runtime component | Responsibility |
+|---|---|
+| Startup | Establishes the initial execution environment |
+| Entry support | Transfers control to the program-defined entry point |
+| Stack support | Establishes and validates stack execution requirements |
+| Allocation provider | Supplies allocation services |
+| TLS provider | Supplies thread-local storage |
+| Panic provider | Handles panic and terminal failure |
+| Thread provider | Supplies platform thread functionality |
+| Task provider | Supplies task execution and scheduling |
+| Synchronization provider | Supplies target synchronization implementations |
+| I/O provider | Supplies platform I/O |
+| Clock provider | Supplies clock access |
+| Entropy provider | Supplies entropy access |
+| Platform provider | Supplies target-specific runtime integration |
+| Shutdown support | Performs defined termination operations |
+
+No single target is required to implement every component.
+
+### 19.2 Runtime service interfaces
+
+Runtime services must have explicit interfaces.
+
+The standard library must not depend on undocumented compiler-generated calls into a hidden runtime.
+
+Compiler-generated runtime calls, where required, must be documented and versioned according to the compiler/runtime interface contract.
+
+### 19.3 Runtime substitution
+
+A program may provide custom implementations of runtime services.
+
+Custom providers must satisfy the same semantic contracts as standard providers.
+
+The compiler and linker must detect missing required services and incompatible provider implementations.
+
+### 19.4 No hidden runtime
+
+A program must be able to determine which runtime components its binary depends on.
+
+Runtime functionality MUST NOT be introduced through undocumented implicit linkage.
+
+---
+
+## 20. Program startup and entry points
+
+### 20.1 Startup responsibilities
+
+Startup code establishes the execution environment required by the selected target profile.
+
+Potential operations include:
+
+- Establishing stack state.
+- Initializing required memory regions.
+- Initializing static runtime data.
+- Establishing thread-local storage.
+- Running required initialization routines.
+- Initializing selected runtime services.
+- Transferring control to the program entry point.
+
+The exact operations vary by target.
+
+### 20.2 Entry points
+
+The language must support explicit entry-point configuration.
+
+Potential entry models:
+
+- Hosted executable entry.
+- Freestanding entry.
+- Kernel entry.
+- Bootloader entry.
+- Firmware entry.
+- Library initialization entry.
+
+A hosted executable may use a runtime-provided entry wrapper.
+
+A kernel image may enter through a platform-defined entry symbol.
+
+The compiler must not assume that every executable provides a conventional `main` function.
+
+### 20.3 Initialization ordering
+
+Initialization ordering must be explicit and deterministic.
+
+Tether MUST NOT require arbitrary global constructors with unspecified execution order.
+
+Initialization dependencies must be represented in the build or runtime initialization model.
+
+Static initialization should be preferred when it avoids runtime work and preserves language semantics.
+
+### 20.4 Initialization failure
+
+Runtime initialization may fail.
+
+Failure behavior must be defined for each runtime profile.
+
+A program must not enter ordinary execution when a required runtime invariant has not been established.
+
+### 20.5 Initialization cycles
+
+The runtime and build system must detect or reject invalid initialization cycles.
+
+Lazy initialization facilities must define synchronization, reentrancy, and failure behavior.
+
+---
+
+## 21. Runtime lifecycle and shutdown
+
+A runtime may support a lifecycle resembling:
+
+```text
+Uninitialized
+      |
+      v
+Initializing
+      |
+      v
+Ready
+      |
+      v
+Running
+      |
+      v
+Quiescing
+      |
+      v
+ShuttingDown
+      |
+      v
+Terminated
+```
+
+This is a conceptual state machine. Not every target has all states.
+
+### 21.1 Runtime invariants
+
+At each lifecycle stage, the runtime must define which services are usable.
+
+For example:
+
+- An allocator cannot be used before its provider is initialized.
+- A scheduler cannot run tasks before its required synchronization infrastructure is ready.
+- A shutdown-only provider cannot be assumed available during early boot.
+- A panic handler cannot depend on a service that may already have been destroyed.
+
+### 21.2 Destruction
+
+Runtime shutdown must follow TTH-004 and TTH-007 destruction rules.
+
+Destruction ordering must be defined for every runtime-managed object.
+
+Shutdown operations must account for concurrent tasks and hardware resources.
+
+### 21.3 Termination
+
+Hosted termination and bare-metal termination are different operations.
+
+A hosted program may return an exit status to an operating system.
+
+A bare-metal program may halt, reset, transfer control, or enter a platform-specific terminal state.
+
+The runtime must not invent a universal termination mechanism.
+
+---
+
+## 22. Thread-local and per-CPU storage
+
+The runtime may provide:
+
+- Thread-local storage.
+- Task-local storage.
+- CPU-local storage.
+- Interrupt-local state, where supported.
+
+These storage categories must not be conflated.
+
+### 22.1 Thread-local storage
+
+TLS must define:
+
+- Initialization.
+- Lifetime.
+- Destruction.
+- Thread creation integration.
+- Thread exit integration.
+- Dynamic initialization behavior.
+- Access restrictions during startup and shutdown.
+
+### 22.2 Task-local storage
+
+Task-local values must account for task migration.
+
+A task-local value is not inherently CPU-local.
+
+### 22.3 Per-CPU storage
+
+Per-CPU access must follow TTH-008.
+
+Safe access requires the relevant CPU identity and migration guarantees.
+
+Interrupt and NMI reentrancy must be accounted for.
+
+### 22.4 TLS and ABI
+
+TLS layout and access sequences must follow the selected platform ABI.
+
+The compiler backend may generate target-specific TLS access, but the language's lifetime and safety rules remain Tether responsibilities.
+
+---
+
+## 23. Runtime memory services
+
+The runtime may supply memory services, but their semantics remain governed by TTH-005.
+
+Potential services:
+
+- Heap allocation.
+- Kernel heap allocation.
+- Physical frame allocation.
+- Virtual-memory mapping.
+- Page-table management.
+- Stack allocation.
+- Guard-page setup.
+- Memory protection.
+- Memory reclamation.
+- DMA-aware allocation.
+- NUMA-aware allocation.
+
+### 23.1 Separation of memory domains
+
+Runtime allocation interfaces must preserve memory-domain distinctions.
+
+Ordinary heap memory MUST NOT be treated as interchangeable with physical frames, MMIO, DMA memory, or executable memory.
+
+### 23.2 Stack support
+
+The runtime must define:
+
+- Stack allocation and initialization.
+- Stack alignment.
+- Stack bounds.
+- Stack growth policy.
+- Stack exhaustion behavior.
+- Guard mechanisms.
+- Stack switching, if supported.
+- Alternate stacks, if supported.
+
+### 23.3 Runtime allocator behavior
+
+A runtime allocator must document:
+
+- Concurrency behavior.
+- Fragmentation characteristics.
+- Worst-case operation guarantees where available.
+- Alignment support.
+- Allocation failure behavior.
+- Reclamation behavior.
+- Supported execution contexts.
+
+The runtime MUST NOT claim real-time allocation guarantees without a corresponding bounded implementation contract.
+
+---
+
+## 24. Platform abstraction
+
+The `platform` component provides interfaces for target-dependent behavior.
+
+### 24.1 Platform capabilities
+
+The platform provider must expose relevant capabilities explicitly.
+
+Potential capabilities:
+
+- Processor architecture.
+- Available atomic widths.
+- Memory page sizes.
+- Cache-coherence properties.
+- Timer sources.
+- Interrupt facilities.
+- CPU topology.
+- Physical memory properties.
+- Privilege levels.
+- Device interfaces.
+- Available entropy sources.
+- Runtime synchronization services.
+
+### 24.2 Capability discovery
+
+Platform capability discovery must distinguish:
+
+- Compile-time target properties.
+- Runtime-discovered properties.
+- Optional hardware features.
+- Operating-system-provided features.
+
+A runtime-discovered capability must not be treated as guaranteed merely because the compiler target supports it in principle.
+
+### 24.3 Platform-specific APIs
+
+Platform-specific functionality must be isolated from platform-independent interfaces.
+
+The standard library may expose platform modules, but such modules must clearly identify their target restrictions.
+
+### 24.4 Hardware interfaces
+
+Hardware access must follow TTH-005 and TTH-010.
+
+The runtime must not convert ordinary pointers into implicit authority to access hardware.
+
+Privileged operations must require the relevant capability and execution context.
+
+---
+
+## 25. Runtime profiles
+
+Tether must be usable across targets with substantially different runtime requirements.
+
+A runtime profile defines a supported set of services, assumptions, and constraints.
+
+Candidate profiles:
+
+| Profile | Intended environment |
+|---|---|
+| `freestanding` | No assumed operating system or hosted runtime |
+| `hosted` | Conventional operating-system process |
+| `kernel` | Operating-system kernel |
+| `boot` | Bootloader and early initialization |
+| `firmware` | Embedded firmware and device control |
+| `realtime` | Programs with explicit timing and resource constraints |
+| `minimal` | Minimal runtime and library dependencies |
+
+These names are provisional.
+
+### 25.1 Profile guarantees
+
+Each profile must specify:
+
+- Available runtime services.
+- Available library components.
+- Allocation availability.
+- I/O availability.
+- Concurrency support.
+- Thread and task support.
+- Panic behavior.
+- Startup model.
+- Shutdown model.
+- Supported execution contexts.
+- Permitted effects.
+- Resource constraints.
+
+### 25.2 Profile compatibility
+
+A program must declare or resolve to a compatible target profile.
+
+The compiler must reject calls to unavailable runtime services.
+
+The program must not silently acquire hosted-runtime dependencies when compiled for a freestanding target.
+
+### 25.3 Profile extension
+
+A platform may provide additional capabilities.
+
+Such extensions must not weaken the base safety guarantees.
+
+---
+
+## 26. Runtime linking and composition
+
+### 26.1 Static and dynamic linking
+
+Tether must support runtime composition appropriate to the target platform.
+
+Potential models:
+
+- Fully static linking.
+- Dynamic linking.
+- Partial static linking.
+- Platform-managed runtime loading.
+- Freestanding image composition.
+
+The selected model must be explicit in the build configuration.
+
+### 26.2 Runtime ABI
+
+The compiler and runtime must share a defined interface contract.
+
+It must specify:
+
+- Calling conventions.
+- Symbol naming.
+- Data representation.
+- Stack expectations.
+- TLS expectations.
+- Error reporting.
+- Panic entry points.
+- Initialization entry points.
+- Allocation interfaces.
+- Unwind integration, if supported.
+
+The runtime ABI must not be confused with the ordinary source-level Tether ABI.
+
+### 26.3 Version compatibility
+
+Runtime compatibility must account for compiler and standard-library versions.
+
+A runtime built for an incompatible compiler ABI must not be accepted merely because its symbols link successfully.
+
+### 26.4 Runtime replacement
+
+The system should permit replacing individual runtime providers where compatibility contracts are satisfied.
+
+Replacement must not bypass safety validation or runtime dependency checks.
+
+---
+
+## 27. FFI and foreign runtime integration
+
+The standard library and runtime must provide integration with foreign components under TTH-011 and TTH-012.
+
+### 27.1 C runtime integration
+
+A hosted target may use a C runtime or platform runtime.
+
+Tether must define which services are:
+
+- Provided by the foreign runtime.
+- Provided by the Tether runtime.
+- Provided by the operating system.
+- Provided directly by the application.
+
+### 27.2 Rust runtime integration
+
+Rust interoperability must not assume that Rust's native ABI is stable.
+
+Cross-language runtime services must use defined interoperable interfaces.
+
+### 27.3 Foreign allocation
+
+Memory allocated by one runtime must not be deallocated by another unless the allocation contract explicitly permits it.
+
+The allocator identity and ownership rules must be preserved across FFI boundaries.
+
+### 27.4 Foreign exceptions and panics
+
+Foreign exception and panic behavior must follow the relevant FFI contracts.
+
+Unwinding MUST NOT cross an unsupported language boundary.
+
+### 27.5 Foreign threads
+
+Foreign-created threads must not automatically be treated as fully initialized Tether execution contexts.
+
+The runtime must define any registration, TLS initialization, stack validation, and shutdown requirements.
+
+---
+
+## 28. Binary size, performance, and resource requirements
+
+The standard library and runtime must support resource-conscious deployment.
+
+### 28.1 Component-level linkage
+
+Unused standard-library components SHOULD contribute no runtime code or data.
+
+The build system should expose dependencies and binary contributions for analysis.
+
+### 28.2 No unnecessary allocations
+
+Core operations must remain allocation-free where practical.
+
+Allocation performed indirectly by convenience APIs must be documented.
+
+### 28.3 Bounded execution
+
+Real-time and restricted profiles must be able to identify:
+
+- Unbounded operations.
+- Blocking operations.
+- Allocating operations.
+- Potentially expensive destruction.
+- Unbounded retry loops.
+- Dynamic initialization.
+- Runtime services with unspecified latency.
+
+### 28.4 Performance contracts
+
+Performance documentation may include:
+
+- Worst-case complexity.
+- Amortized complexity.
+- Expected complexity.
+- Allocation count.
+- Memory footprint.
+- Synchronization behavior.
+- Contention characteristics.
+- Target-specific latency.
+
+The library must not present expected performance as a guaranteed upper bound.
+
+### 28.5 Resource budgets
+
+Runtime resource accounting may cover:
+
+- Heap usage.
+- Stack usage.
+- Static storage.
+- TLS storage.
+- Task count.
+- Thread count.
+- File handles.
+- Device handles.
+- Network buffers.
+- Scheduler resources.
+- Runtime metadata.
+
+The exact resource accounting model remains open.
+
+---
+
+## 29. Security and trusted computing base
+
+The standard library and runtime are part of the TTH-010 trust analysis.
+
+### 29.1 Trust boundaries
+
+The following components may participate in safety guarantees:
+
+- Compiler-generated support code.
+- Core library.
+- Allocator implementations.
+- Runtime startup code.
+- TLS implementation.
+- Panic handler.
+- Synchronization implementations.
+- Task runtime.
+- Platform providers.
+- Hardware abstraction code.
+- FFI adapters.
+
+Their trust status must be evaluated according to the guarantee they support.
+
+### 29.2 Minimize trusted implementation code
+
+Implementations SHOULD minimize unsafe code and isolate it behind safe interfaces.
+
+Runtime providers must document their safety contracts.
+
+The existence of a standard-library implementation does not automatically make it trustworthy.
+
+### 29.3 Allocator and synchronization correctness
+
+Allocator and synchronization implementations require particular scrutiny because defects can affect large portions of a program.
+
+Their verification and testing obligations must be proportionate to their role in the runtime.
+
+### 29.4 Runtime isolation
+
+Hosted runtime components must not acquire authority beyond their declared capabilities.
+
+Freestanding runtime components must make hardware and privileged-operation assumptions explicit.
+
+### 29.5 Supply-chain integrity
+
+The standard library and runtime must have reproducible build inputs and verifiable provenance.
+
+Compile-time dependencies must follow TTH-017.
+
+---
+
+## 30. Documentation and API contracts
+
+Every public standard-library API must document:
+
+1. Purpose.
+2. Parameters and return values.
+3. Ownership behavior.
+4. Lifetime requirements.
+5. Effects.
+6. Allocation behavior.
+7. Blocking behavior.
+8. Failure behavior.
+9. Execution-context restrictions.
+10. Concurrency guarantees.
+11. Complexity.
+12. Platform restrictions.
+13. Safety requirements, where applicable.
+
+An API must not rely on undocumented global runtime behavior.
+
+### 30.1 API stability
+
+The library must define stability categories for public interfaces.
+
+Potential categories:
+
+- Stable.
+- Experimental.
+- Platform-specific.
+- Internal.
+- Deprecated.
+- Unavailable on selected profiles.
+
+### 30.2 Documentation conformance
+
+Documentation claims must be testable where possible.
+
+A documented guarantee is part of the API contract and must be treated as such.
+
+---
+
+## 31. Testing and conformance
+
+The standard library and runtime require separate but coordinated test suites.
+
+### 31.1 Standard-library tests
+
+Tests must cover:
+
+- Functional correctness.
+- Ownership and lifetime behavior.
+- Allocation behavior.
+- Error handling.
+- Complexity-sensitive cases.
+- Determinism.
+- Boundary values.
+- Concurrency.
+- Portability.
+
+### 31.2 Runtime tests
+
+Runtime tests must cover:
+
+- Startup.
+- Initialization order.
+- Stack setup.
+- TLS.
+- Allocation provider initialization.
+- Panic handling.
+- Shutdown.
+- Runtime service replacement.
+- FFI integration.
+- Failure containment.
+
+### 31.3 Target testing
+
+Tests must cover supported architecture and ABI combinations.
+
+Host testing is not sufficient evidence of target-specific correctness.
+
+### 31.4 Differential testing
+
+Where an API is intended to match an established platform or ABI contract, differential testing should compare observable results against an independently implemented reference.
+
+### 31.5 Stress and adversarial testing
+
+The test suite must include:
+
+- Allocation exhaustion.
+- Stack exhaustion.
+- Task exhaustion.
+- Thread exhaustion.
+- Handle exhaustion.
+- Synchronization contention.
+- Runtime initialization failure.
+- Shutdown during outstanding work.
+- Malformed foreign inputs.
+- Concurrent allocator use.
+- Invalid runtime provider behavior.
+
+---
+
+## 32. Required invariants
+
+| ID | Invariant |
+|---|---|
+| TTH-018-INV-001 | Standard-library interfaces and runtime services are architecturally distinct |
+| TTH-018-INV-002 | Core functionality does not require a general-purpose heap allocator |
+| TTH-018-INV-003 | Optional library components do not impose unrelated runtime dependencies |
+| TTH-018-INV-004 | Every allocation-capable API has defined allocation semantics |
+| TTH-018-INV-005 | Allocation failure follows TTH-009 |
+| TTH-018-INV-006 | Allocation domains are not silently interchangeable |
+| TTH-018-INV-007 | Standard collections preserve their documented ownership and invalidation rules |
+| TTH-018-INV-008 | Concurrent collections obey TTH-008 |
+| TTH-018-INV-009 | Text abstractions distinguish validated text from arbitrary bytes |
+| TTH-018-INV-010 | Formatting into a caller-provided sink does not require implicit allocation |
+| TTH-018-INV-011 | Synchronization primitives obey the TTH-008 memory model |
+| TTH-018-INV-012 | Synchronization operations declare their blocking and context requirements |
+| TTH-018-INV-013 | Task creation and execution preserve ownership and cancellation guarantees |
+| TTH-018-INV-014 | Future construction does not imply task execution |
+| TTH-018-INV-015 | I/O operations expose partial completion and failure semantics |
+| TTH-018-INV-016 | Filesystem and networking services are optional runtime capabilities |
+| TTH-018-INV-017 | Clock facilities distinguish monotonic and adjustable time sources |
+| TTH-018-INV-018 | Secure entropy acquisition cannot silently fall back to predictable output |
+| TTH-018-INV-019 | Logging and diagnostics obey the effect system |
+| TTH-018-INV-020 | Panic handling obeys TTH-009 |
+| TTH-018-INV-021 | Runtime startup establishes all required invariants before program entry |
+| TTH-018-INV-022 | Runtime initialization order is defined |
+| TTH-018-INV-023 | Runtime services are not used before their initialization requirements are satisfied |
+| TTH-018-INV-024 | Runtime shutdown preserves ownership and destruction requirements |
+| TTH-018-INV-025 | TLS, task-local, and per-CPU storage have distinct semantics |
+| TTH-018-INV-026 | Platform-dependent capabilities are identified explicitly |
+| TTH-018-INV-027 | Target profiles reject unavailable runtime functionality |
+| TTH-018-INV-028 | Runtime dependencies are discoverable and auditable |
+| TTH-018-INV-029 | Runtime ABI compatibility is validated |
+| TTH-018-INV-030 | Foreign allocation ownership is preserved across runtime boundaries |
+| TTH-018-INV-031 | The standard library cannot bypass Tether memory-safety guarantees |
+| TTH-018-INV-032 | Runtime implementations preserve the language concurrency model |
+| TTH-018-INV-033 | Unused runtime components are not required by unrelated library functionality |
+| TTH-018-INV-034 | Runtime resource exhaustion has defined failure behavior |
+| TTH-018-INV-035 | Runtime and standard-library components are included in TCB analysis |
+| TTH-018-INV-036 | Standard-library API guarantees are documented and testable |
+| TTH-018-INV-037 | Runtime providers cannot silently weaken base safety guarantees |
+| TTH-018-INV-038 | Hosted runtime behavior is not assumed by freestanding programs |
+| TTH-018-INV-039 | Compile-time and runtime dependencies remain distinguishable |
+| TTH-018-INV-040 | Runtime behavior remains consistent with the declared target profile |
+
+---
+
+## 33. Required test suites
+
+### Core and allocation
+
+- TTH-018-TEST-001: Core library without a heap allocator.
+- TTH-018-TEST-002: Core library linking without an operating system.
+- TTH-018-TEST-003: Core type representation validation.
+- TTH-018-TEST-004: Allocation failure propagation.
+- TTH-018-TEST-005: Invalid allocation alignment.
+- TTH-018-TEST-006: Allocator identity preservation.
+- TTH-018-TEST-007: Incorrect allocator/deallocator pairing.
+- TTH-018-TEST-008: Region allocator integration.
+- TTH-018-TEST-009: Fixed-capacity collection exhaustion.
+- TTH-018-TEST-010: Allocation-domain mismatch rejection.
+
+### Collections and text
+
+- TTH-018-TEST-011: Collection ownership correctness.
+- TTH-018-TEST-012: Iterator invalidation behavior.
+- TTH-018-TEST-013: Ordered collection determinism.
+- TTH-018-TEST-014: Hash collection iteration contract.
+- TTH-018-TEST-015: Concurrent collection safety.
+- TTH-018-TEST-016: Collection allocation accounting.
+- TTH-018-TEST-017: Invalid text encoding rejection.
+- TTH-018-TEST-018: Byte-string preservation.
+- TTH-018-TEST-019: Allocation-free sink formatting.
+- TTH-018-TEST-020: Formatting determinism.
+
+### Synchronization and execution
+
+- TTH-018-TEST-021: Mutex mutual exclusion.
+- TTH-018-TEST-022: RwLock reader/writer exclusion.
+- TTH-018-TEST-023: Guard lifetime enforcement.
+- TTH-018-TEST-024: Lock acquisition failure behavior.
+- TTH-018-TEST-025: Interrupt-context lock restrictions.
+- TTH-018-TEST-026: Synchronization memory ordering.
+- TTH-018-TEST-027: Concurrent reclamation safety.
+- TTH-018-TEST-028: Thread creation resource failure.
+- TTH-018-TEST-029: Task ownership transfer.
+- TTH-018-TEST-030: Task cancellation with held resources.
+- TTH-018-TEST-031: Future construction without an executor.
+- TTH-018-TEST-032: Executor initialization ordering.
+
+### I/O and platform services
+
+- TTH-018-TEST-033: Partial read behavior.
+- TTH-018-TEST-034: Partial write behavior.
+- TTH-018-TEST-035: Interrupted I/O behavior.
+- TTH-018-TEST-036: Buffered writer failure during flush.
+- TTH-018-TEST-037: Filesystem capability enforcement.
+- TTH-018-TEST-038: Path normalization and invalid components.
+- TTH-018-TEST-039: Network cancellation semantics.
+- TTH-018-TEST-040: Network buffer ownership.
+- TTH-018-TEST-041: Monotonic clock behavior.
+- TTH-018-TEST-042: Wall-clock adjustment handling.
+- TTH-018-TEST-043: Entropy provider failure.
+- TTH-018-TEST-044: Secure random initialization failure.
+
+### Diagnostics and runtime
+
+- TTH-018-TEST-045: Allocation-free panic reporting.
+- TTH-018-TEST-046: Panic during allocator failure.
+- TTH-018-TEST-047: Double-panic handling.
+- TTH-018-TEST-048: Early-boot diagnostic operation.
+- TTH-018-TEST-049: Runtime startup ordering.
+- TTH-018-TEST-050: Runtime initialization failure.
+- TTH-018-TEST-051: Runtime shutdown ordering.
+- TTH-018-TEST-052: Stack exhaustion behavior.
+- TTH-018-TEST-053: TLS initialization and destruction.
+- TTH-018-TEST-054: Per-CPU access under migration.
+- TTH-018-TEST-055: Runtime service unavailable in target profile.
+- TTH-018-TEST-056: Runtime provider replacement.
+- TTH-018-TEST-057: Runtime ABI incompatibility rejection.
+- TTH-018-TEST-058: Foreign allocation boundary.
+- TTH-018-TEST-059: Freestanding binary without hosted dependencies.
+- TTH-018-TEST-060: Unused runtime component elimination.
+
+### Security and conformance
+
+- TTH-018-TEST-061: Unauthorized platform capability access.
+- TTH-018-TEST-062: Runtime provider memory-safety validation.
+- TTH-018-TEST-063: Malformed foreign runtime input.
+- TTH-018-TEST-064: Runtime resource exhaustion.
+- TTH-018-TEST-065: Reproducible standard-library build.
+- TTH-018-TEST-066: Runtime dependency graph validation.
+- TTH-018-TEST-067: Hosted/freestanding profile separation.
+- TTH-018-TEST-068: Runtime TCB inventory completeness.
+- TTH-018-TEST-069: Target ABI conformance.
+- TTH-018-TEST-070: Cross-target standard-library conformance.
+
+---
+
+## 34. Open design questions
+
+These questions are intentionally unresolved.
+
+### Standard-library architecture
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-018-OQ-001 | Should the standard library be organized into independent packages, a single package with feature modules, or a hybrid structure? | Determines dependency management, distribution, and compilation boundaries |
+| TTH-018-OQ-002 | Which components belong in the mandatory core library? | Defines the minimum functionality available on every target |
+| TTH-018-OQ-003 | Should the standard library be versioned independently from the compiler, or released as part of a unified toolchain? | Affects compatibility and release management |
+| TTH-018-OQ-004 | Should standard-library APIs have a formally guaranteed stability policy? | Determines how safely external packages can depend on them |
+| TTH-018-OQ-005 | Should multiple standard-library implementations be supported for the same target profile? | Enables specialization and alternative implementations |
+
+### Core and allocation
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-018-OQ-006 | Should `core` be completely allocation-free, including optional facilities, or may selected interfaces support allocator-backed implementations? | Determines the minimal dependency boundary |
+| TTH-018-OQ-007 | Should a global allocator be supported, prohibited, or optional by profile? | Affects allocation ergonomics and runtime complexity |
+| TTH-018-OQ-008 | Should allocator parameters be explicit on every owning collection, or should scoped allocator capabilities be supported? | Determines API complexity and allocator propagation |
+| TTH-018-OQ-009 | Which allocation strategies must the standard library implement directly? | Determines the supported allocator inventory |
+| TTH-018-OQ-010 | Should allocation failure always be returned as a recoverable error, or may selected APIs use a configured failure policy? | Affects API ergonomics and failure guarantees |
+| TTH-018-OQ-011 | Should allocation-free bounded collections be part of the core distribution or a separate package? | Affects kernel and real-time deployment |
+| TTH-018-OQ-012 | Should owning pointer types such as `Box<T>` require an explicit allocator parameter? | Determines ownership and allocation API design |
+
+### Collections and text
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-018-OQ-013 | Which collections must be guaranteed in the initial standard library? | Controls implementation scope and library completeness |
+| TTH-018-OQ-014 | Should linked collections be included despite their allocation and locality costs? | Affects library size and performance characteristics |
+| TTH-018-OQ-015 | Should `HashMap` use a randomized default hasher, an explicit hasher parameter, or no default? | Affects security, reproducibility, and usability |
+| TTH-018-OQ-016 | Should small-buffer optimization containers be standard-library facilities? | Affects allocation frequency and container complexity |
+| TTH-018-OQ-017 | Should strings use UTF-8 as their canonical validated text representation? | Determines string representation and interoperability |
+| TTH-018-OQ-018 | Should formatting support compile-time format-string validation, runtime format descriptors, or both? | Affects safety, code generation, and flexibility |
+| TTH-018-OQ-019 | Should locale-aware formatting be in the standard library or an external internationalization package? | Affects determinism and dependency size |
+
+### Synchronization and execution
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-018-OQ-020 | Which synchronization primitives are mandatory in the initial `sync` component? | Defines minimum concurrency-library functionality |
+| TTH-018-OQ-021 | Should mutex poisoning be supported by the standard library? | Determines post-panic lock semantics |
+| TTH-018-OQ-022 | Should fair locks be included as separate primitives or implemented through configurable policies? | Affects starvation and performance guarantees |
+| TTH-018-OQ-023 | Should lock-free and wait-free collections ship with the standard library or remain separate packages? | Affects complexity and verification burden |
+| TTH-018-OQ-024 | Should a standard task executor exist, or must executors be supplied by runtime providers? | Determines whether async execution has a default implementation |
+| TTH-018-OQ-025 | Should the standard library provide a general-purpose thread pool? | Affects scheduling policy and resource management |
+| TTH-018-OQ-026 | Should task scheduling interfaces be standardized independently of scheduler implementations? | Determines portability and replacement flexibility |
+| TTH-018-OQ-027 | Should thread-local and task-local storage share an API or remain separate abstractions? | Affects semantics under task migration |
+
+### I/O and platform libraries
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-018-OQ-028 | Should I/O use a trait-based model, capability-handle model, or a hybrid? | Determines interface composability and authority boundaries |
+| TTH-018-OQ-029 | Should filesystem support be in the standard library or a separately distributed package? | Affects freestanding portability and dependency scope |
+| TTH-018-OQ-030 | Should networking protocols be included in the standard library or provided as independent packages? | Controls library scope and update cadence |
+| TTH-018-OQ-031 | Should synchronous and asynchronous I/O share common traits or use separate interfaces? | Affects API design and cancellation semantics |
+| TTH-018-OQ-032 | Should path representation be platform-neutral internally with target-specific conversion at boundaries? | Affects portability and path correctness |
+| TTH-018-OQ-033 | Should time APIs expose hardware-specific clock sources through the standard library or through platform packages? | Determines abstraction boundaries |
+| TTH-018-OQ-034 | Should secure entropy acquisition have a standardized provider interface? | Affects cryptographic and security portability |
+| TTH-018-OQ-035 | Should process and environment APIs be included in the standard library or a hosted-only package? | Affects minimal runtime requirements |
+
+### Diagnostics and runtime behavior
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-018-OQ-036 | Should structured diagnostics be mandatory standard-library functionality or an optional package? | Affects binary size and observability |
+| TTH-018-OQ-037 | Should logging use a globally registered provider, explicit sink parameters, or both? | Determines global state and dependency behavior |
+| TTH-018-OQ-038 | Should the runtime provide a default panic handler on every target profile? | Determines minimum runtime support and failure behavior |
+| TTH-018-OQ-039 | Should runtime startup be compiler-generated, library-provided, explicitly written by the application, or profile-dependent? | Determines control over program initialization |
+| TTH-018-OQ-040 | Should global initialization routines be supported at all, or must initialization be explicit? | Affects startup ordering and hidden work |
+| TTH-018-OQ-041 | Should a runtime support dynamically registered initialization and shutdown callbacks? | Affects initialization dependencies and lifecycle complexity |
+| TTH-018-OQ-042 | Should TLS initialization be eager, lazy, or configurable? | Affects startup latency and thread creation |
+| TTH-018-OQ-043 | Should the runtime offer a standardized stack-overflow handler? | Affects safety and platform integration |
+
+### Runtime architecture and deployment
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-018-OQ-044 | Should Tether provide one unified runtime architecture with profile-specific configurations, or multiple independently designed runtimes? | Determines code reuse and architectural complexity |
+| TTH-018-OQ-045 | Which runtime profiles must be officially supported at launch? | Defines the minimum supported deployment environments |
+| TTH-018-OQ-046 | Should runtime services be selected entirely at link time, or may some providers be selected at runtime? | Affects binary size and flexibility |
+| TTH-018-OQ-047 | Should dynamic runtime replacement be supported after initialization? | Affects service ownership, ABI stability, and safety |
+| TTH-018-OQ-048 | Should the runtime ABI be independently versioned and guaranteed stable across compiler releases? | Determines runtime compatibility |
+| TTH-018-OQ-049 | Should the standard runtime provide its own allocator, or rely on platform allocator providers? | Affects implementation size and platform integration |
+| TTH-018-OQ-050 | Should the standard runtime include a scheduler, or provide interfaces only? | Determines the boundary between runtime and execution policy |
+| TTH-018-OQ-051 | Should runtime providers be required to publish machine-readable capability manifests? | Enables compiler and linker validation |
+| TTH-018-OQ-052 | Should runtime profiles enforce quantitative memory, stack, and task limits? | Enables stronger deployment guarantees |
+
+### Verification, security, and implementation
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-018-OQ-053 | Which standard-library components require machine-checked verification before being considered trusted? | Determines the verification workload and trust model |
+| TTH-018-OQ-054 | Should allocator and synchronization implementations have mandatory proof obligations? | These components are foundational to large safety guarantees |
+| TTH-018-OQ-055 | Should runtime providers be sandboxed or otherwise isolated from application code where possible? | Affects security and failure containment |
+| TTH-018-OQ-056 | Should runtime capability restrictions be enforced statically, dynamically, or through both mechanisms? | Determines how runtime authority is controlled |
+| TTH-018-OQ-057 | Should the standard library include formally specified worst-case execution-time contracts for selected operations? | Enables real-time analysis |
+| TTH-018-OQ-058 | Should standard-library conformance be defined independently of implementation test suites? | Separates semantic requirements from implementation evidence |
+| TTH-018-OQ-059 | Should the compiler provide built-in instrumentation for runtime allocation, scheduling, and synchronization? | Affects debugging, auditing, and performance analysis |
+| TTH-018-OQ-060 | Should runtime and library implementation code be written entirely in Tether, or may trusted low-level components use Rust, C, assembly, or generated code? | Determines the initial implementation strategy and TCB composition |
+
+---
+
+## 35. Cross-specification dependencies
+
+| Specification | Dependency |
+|---|---|
+| TTH-001 | Language philosophy and safety guarantees |
+| TTH-003 | Type system |
+| TTH-004 | Ownership, borrowing, and lifetimes |
+| TTH-005 | Memory model, allocation, and provenance |
+| TTH-006 | Contracts and formal verification |
+| TTH-007 | Effects and execution semantics |
+| TTH-008 | Concurrency and atomic memory model |
+| TTH-009 | Error handling and failure semantics |
+| TTH-010 | Unsafe operations and trusted computing base |
+| TTH-011 | C interoperability |
+| TTH-012 | Rust interoperability |
+| TTH-013 | Modules, packages, crates, and compilation units |
+| TTH-015 | Previous language subsystem dependency, as registered |
+| TTH-017 | Compile-time execution and metaprogramming |
+
+TTH-018 also establishes interfaces that later specifications must use when integrating with operating-system services, platform APIs, diagnostics, build tooling, and runtime instrumentation.
+
+---
+
+## 36. Completion criteria
+
+TTH-018 cannot be finalized until:
+
+1. The standard-library and runtime boundaries are precise.
+2. The mandatory core library has been identified.
+3. Allocation and allocator propagation semantics are defined.
+4. Required collection and text facilities are established.
+5. Synchronization and task interfaces are compatible with TTH-008.
+6. I/O and platform abstractions are defined.
+7. Runtime startup and shutdown are fully specified.
+8. Runtime profiles have explicit guarantees.
+9. Runtime service replacement and ABI compatibility are defined.
+10. Hosted and freestanding execution are both supported according to their declared profiles.
+11. Runtime resource accounting is enforceable.
+12. The standard library and runtime have defined verification and TCB requirements.
+
+# TTH-019: Compiler Verification and Testing
+
+**Specification ID:** TTH-019  
+**Title:** Compiler Verification and Testing  
+**Status:** Proposed  
+**Dependencies:** TTH-001 through TTH-018  
+**Backend:** LLVM  
+**Implementation language:** Rust, subject to the compiler implementation architecture  
+**Verification foundation:** TTH-006  
+**Safety foundation:** TTH-001 through TTH-010
+
+---
+
+## 1. Purpose
+
+TTH-019 defines how the Tether compiler, its supporting infrastructure, and its generated programs are verified and tested.
+
+The purpose is to establish systematic evidence that the compiler correctly implements Tether's language semantics and preserves the guarantees established by the language specifications.
+
+The compiler is a security- and correctness-critical component. A compiler defect may invalidate guarantees that otherwise appear to be enforced by the type system, ownership system, effect system, memory model, or formal verification infrastructure.
+
+The verification strategy must therefore address the entire compilation pipeline rather than relying exclusively on frontend tests or successful code generation.
+
+The compiler verification program must establish evidence for:
+
+- Lexical and syntactic correctness.
+- Name resolution.
+- Type-system correctness.
+- Ownership and borrowing enforcement.
+- Lifetime correctness.
+- Effect-system enforcement.
+- Compile-time execution correctness.
+- Macro expansion correctness.
+- Control-flow and expression semantics.
+- Memory-model preservation.
+- Concurrency semantics preservation.
+- Error and panic semantics preservation.
+- Unsafe-boundary enforcement.
+- FFI correctness.
+- Runtime and standard-library integration.
+- Tether-to-LLVM lowering correctness.
+- LLVM integration correctness.
+- Target-specific code generation.
+- Diagnostic correctness.
+- Build reproducibility.
+- Compiler stability and robustness.
+- Compiler security.
+
+The compiler must be treated as a collection of interacting subsystems with explicit correctness obligations.
+
+### 1.1 Fundamental principle
+
+> The compiler MUST preserve the defined semantics and enforceable safety guarantees of valid Tether programs across every compilation stage.
+
+Passing tests is evidence of correctness, not a proof of correctness.
+
+Likewise, a formal proof of one subsystem does not establish the correctness of the complete compiler.
+
+TTH-019 requires multiple independent forms of evidence.
+
+---
+
+## 2. Scope
+
+This specification governs:
+
+1. Compiler architecture verification.
+2. Language conformance testing.
+3. Frontend correctness.
+4. Type-system verification.
+5. Ownership and borrowing verification.
+6. Effect and execution-context verification.
+7. Compile-time evaluator verification.
+8. Macro expansion verification.
+9. Intermediate representation validation.
+10. Tether-to-LLVM translation validation.
+11. LLVM backend integration testing.
+12. Optimization correctness validation.
+13. Target-specific code generation testing.
+14. Runtime and standard-library conformance.
+15. Formal compiler verification.
+16. Property-based testing.
+17. Fuzz testing.
+18. Differential testing.
+19. Metamorphic testing.
+20. Regression testing.
+21. Concurrency and memory-model testing.
+22. ABI and interoperability testing.
+23. Diagnostics testing.
+24. Determinism and reproducibility testing.
+25. Performance and resource regression testing.
+26. Compiler security testing.
+27. Bootstrapping and self-hosting validation.
+28. Continuous integration and release qualification.
+
+This specification does not redefine the source-language semantics established by earlier TTH specifications.
+
+It defines how an implementation demonstrates that it conforms to those semantics.
+
+---
+
+## 3. Compiler correctness model
+
+### 3.1 Source semantics
+
+The Tether language specifications define the allowed behavior of a valid source program.
+
+Let:
+
+\[
+\mathcal{S}(P)
+\]
+
+represent the set of observable behaviors permitted by the language semantics for source program \(P\).
+
+Observable behaviors include:
+
+- Function results.
+- Observable memory operations.
+- I/O effects.
+- Synchronization behavior.
+- Atomic operations.
+- Resource ownership transfers.
+- Error propagation.
+- Panic and termination behavior.
+- FFI-visible behavior.
+- Other externally observable operations defined by the language.
+
+The model must account for nondeterminism explicitly permitted by the language, including legal concurrent execution outcomes.
+
+### 3.2 Compilation
+
+Let:
+
+\[
+C(P, T, F) = B
+\]
+
+where:
+
+- \(P\) is the source program.
+- \(T\) is the target configuration.
+- \(F\) is the compilation configuration.
+- \(B\) is the generated executable or linkable artifact.
+
+The compiler must preserve the semantics of \(P\) under the selected target configuration.
+
+For well-defined source programs, generated execution must not introduce behavior prohibited by the source semantics.
+
+Conceptually:
+
+\[
+\mathcal{Behaviors}(B)
+\subseteq
+\mathcal{S}(P)
+\]
+
+The exact refinement relation must account for target behavior, external interfaces, permitted nondeterminism, and the language's execution model.
+
+### 3.3 Compilation stages
+
+The compiler pipeline must expose verifiable stage boundaries.
+
+The conceptual pipeline is:
+
+```text
+Source
+  |
+  v
+Lexing and Parsing
+  |
+  v
+Name Resolution
+  |
+  v
+Type Checking
+  |
+  v
+Ownership and Lifetime Analysis
+  |
+  v
+Effect and Context Analysis
+  |
+  v
+Compile-Time Evaluation and Macro Expansion
+  |
+  v
+Tether Semantic Representation
+  |
+  v
+Tether-to-LLVM Lowering
+  |
+  v
+LLVM IR Validation
+  |
+  v
+LLVM Optimization
+  |
+  v
+LLVM Code Generation
+  |
+  v
+Machine Code
+  |
+  v
+Linking and Runtime Integration
+```
+
+This pipeline is conceptual. The implementation may reorder independent passes when the specified semantics are preserved.
+
+### 3.4 Phase correctness
+
+Every phase must have explicit input invariants, output invariants, and failure conditions.
+
+A phase must not silently accept invalid input unless its contract explicitly permits recovery.
+
+A phase must not produce output that violates the invariants required by its consumer.
+
+### 3.5 Compiler errors
+
+The compiler must distinguish:
+
+- Valid program acceptance.
+- Invalid program rejection.
+- Unsupported language feature diagnostics.
+- Resource-limit failures.
+- Target incompatibility.
+- Internal compiler errors.
+- Toolchain failures.
+- Verification failures.
+
+An internal compiler failure must never be misrepresented as a successful compilation.
+
+---
+
+## 4. Verification and evidence levels
+
+Tether compiler correctness must be assessed through multiple evidence levels.
+
+These levels describe the strength and scope of available evidence. They are not interchangeable.
+
+### 4.1 Evidence categories
+
+| Category | Description |
+|---|---|
+| Unit testing | Tests an individual implementation component |
+| Integration testing | Tests interactions between compiler components |
+| Conformance testing | Tests behavior against the language specifications |
+| Property-based testing | Checks general properties across generated inputs |
+| Fuzz testing | Explores unexpected and adversarial inputs |
+| Differential testing | Compares independent implementations or execution paths |
+| Metamorphic testing | Checks relationships between transformed inputs and outputs |
+| Translation validation | Checks the correctness of particular compiler transformations |
+| Formal verification | Establishes properties through mathematical proof |
+| Operational validation | Tests deployed compiler and toolchain behavior |
+
+### 4.2 Evidence classification
+
+Every verified compiler component should have an explicit evidence classification.
+
+A proposed classification:
+
+| Level | Evidence |
+|---|---|
+| V0 | No dedicated verification evidence |
+| V1 | Basic unit and integration testing |
+| V2 | Property-based, fuzz, and regression testing |
+| V3 | Specification-linked conformance and differential testing |
+| V4 | Mechanically checked local proofs or translation validation |
+| V5 | Mechanically established semantic correctness under documented assumptions |
+
+A component's classification must identify exactly which properties have been established.
+
+A subsystem MUST NOT claim V5 for general semantic correctness merely because a few internal functions have formal proofs.
+
+### 4.3 Evidence provenance
+
+Verification results must be traceable to:
+
+- Compiler revision.
+- Language specification revision.
+- Target configuration.
+- LLVM version.
+- Build configuration.
+- Test-suite revision.
+- Test environment.
+- Verification assumptions.
+- Proof artifacts, where applicable.
+
+Evidence without provenance must not qualify a release.
+
+---
+
+## 5. Compiler architecture verification
+
+### 5.1 Responsibility boundaries
+
+Compiler verification must preserve the division of responsibility established by TTH-ARCH-001.
+
+Tether owns:
+
+- Language semantics.
+- Parsing.
+- Type checking.
+- Ownership and borrowing.
+- Lifetime analysis.
+- Effect checking.
+- Safety enforcement.
+- Compile-time evaluation.
+- Formal verification integration.
+- Lowering into LLVM IR.
+
+LLVM owns:
+
+- Backend optimization.
+- Instruction selection.
+- Register allocation.
+- Machine-code generation.
+- Target-specific backend implementation.
+
+Tether must not duplicate LLVM's optimization infrastructure.
+
+Compiler verification must nevertheless establish that Tether's lowering produces LLVM IR with the intended semantics and that the selected LLVM integration preserves those semantics.
+
+### 5.2 Component contracts
+
+Every major compiler subsystem must have:
+
+- Defined input types.
+- Defined output types.
+- Preconditions.
+- Postconditions.
+- Invariants.
+- Error behavior.
+- Resource constraints.
+- Relevant safety assumptions.
+- Test coverage.
+- Verification evidence.
+
+### 5.3 Dependency verification
+
+Compiler dependencies must have documented trust and compatibility requirements.
+
+A dependency used in a safety-critical compilation path must have an identified role in the compiler's trusted computing base.
+
+Version changes to critical dependencies must trigger the appropriate validation suites.
+
+### 5.4 Internal representations
+
+Every compiler representation must define its invariants.
+
+This includes:
+
+- Tokens.
+- Syntax trees.
+- Resolved declarations.
+- Type representations.
+- Ownership and borrowing state.
+- Control-flow graphs.
+- Compile-time values.
+- Generated declarations.
+- Tether semantic IR.
+- LLVM IR construction state.
+- Diagnostic records.
+
+The compiler must validate representation invariants at subsystem boundaries.
+
+A typed representation MUST NOT be treated as valid merely because it was constructed by an earlier compiler pass.
+
+---
+
+## 6. Frontend verification
+
+The frontend is responsible for translating source text into semantically validated program structures.
+
+### 6.1 Lexical analysis
+
+Testing must cover:
+
+- Valid token recognition.
+- Invalid token rejection.
+- Identifier rules.
+- Numeric literal formats.
+- String and character literals.
+- Escape sequences.
+- Comments.
+- Whitespace.
+- Unicode handling.
+- Integer literal boundaries.
+- Source-location preservation.
+- Malformed and truncated input.
+
+The lexer must not silently reinterpret invalid source text.
+
+### 6.2 Parsing
+
+The parser must be tested against the grammar established by TTH-002.
+
+Testing must cover:
+
+- Valid syntax.
+- Invalid syntax.
+- Ambiguous grammar cases.
+- Operator precedence.
+- Associativity.
+- Nested declarations.
+- Nested expressions.
+- Generic syntax.
+- Attribute syntax.
+- Macro invocation syntax.
+- Recovery behavior.
+- Deeply nested input.
+
+Parser recovery must not transform malformed input into an accepted program without an explicit diagnostic.
+
+### 6.3 Name resolution
+
+Name-resolution testing must cover:
+
+- Scope nesting.
+- Visibility.
+- Imports.
+- Re-exports.
+- Shadowing.
+- Module paths.
+- Generic parameters.
+- Trait or interface resolution.
+- Overload resolution, if supported.
+- Recursive declarations.
+- Ambiguous names.
+- Cyclic dependencies.
+- Invalid references.
+- Generated declarations.
+
+Name resolution must not depend on incidental declaration traversal order where the language specifies order-independent resolution.
+
+### 6.4 Type checking
+
+Type checking must be tested against TTH-003.
+
+Required coverage includes:
+
+- Primitive types.
+- Aggregate types.
+- Function types.
+- Generic types.
+- Explicit type annotations.
+- Trait constraints.
+- Conversion rules.
+- Numeric operations.
+- Reference types.
+- Pointer types.
+- Array and slice types.
+- Function pointers.
+- Foreign types.
+- Invalid type combinations.
+- Recursive type definitions.
+- Representation constraints.
+
+The compiler must reject invalid programs even when later LLVM lowering could technically generate machine instructions for them.
+
+### 6.5 Diagnostic stability
+
+Frontend diagnostics must preserve relevant source locations.
+
+Error recovery must not cause subsequent diagnostics to reference unrelated or fabricated source positions.
+
+Diagnostic quality is part of the compiler's testable behavior, although exact wording may have a separate stability policy.
+
+---
+
+## 7. Type-system verification
+
+### 7.1 Type soundness
+
+The implementation must establish evidence that accepted programs satisfy the type-system guarantees defined by TTH-003.
+
+Potential formal properties include:
+
+- Type preservation.
+- Valid expression typing.
+- Correct generic substitution.
+- Correct trait or interface resolution.
+- Valid coercion behavior.
+- No invalid implicit conversion.
+- No malformed type representation reaching lowering.
+
+Where a formal type-soundness theorem is feasible, its assumptions and scope must be explicit.
+
+### 7.2 Explicit typing
+
+Because Tether requires explicit typing, tests must verify that missing or invalid type information is rejected in every relevant context.
+
+The compiler must not silently introduce general-purpose type inference where the language forbids it.
+
+### 7.3 Generic instantiation
+
+Testing must cover:
+
+- Valid generic substitutions.
+- Invalid generic arguments.
+- Constraint failures.
+- Recursive instantiation.
+- Monomorphization.
+- Specialization identity.
+- Duplicate instantiation.
+- Code-size limits.
+- Cross-module instantiation.
+- Compile-time generic arguments.
+
+### 7.4 Representation correctness
+
+Representation tests must validate:
+
+- Size.
+- Alignment.
+- Field offsets.
+- Padding.
+- Packed representations.
+- Transparent representations.
+- Enum discriminants.
+- Union layout.
+- Foreign representations.
+- Target-specific representation rules.
+
+The compiler's computed layout must agree with the selected target ABI wherever interoperability is required.
+
+---
+
+## 8. Ownership, borrowing, and lifetime verification
+
+Ownership and borrowing are fundamental safety guarantees.
+
+A defect in their implementation can permit invalid memory access in otherwise safe code.
+
+### 8.1 Required properties
+
+Testing and verification must cover:
+
+- Unique mutable access.
+- Shared immutable access.
+- Borrowing exclusivity.
+- Lifetime validity.
+- Move semantics.
+- Use-after-move rejection.
+- Partial initialization.
+- Partial destruction.
+- Reinitialization.
+- Reference validity.
+- Non-lexical lifetime behavior, if supported.
+- Aggregate field borrowing.
+- Interior mutability rules.
+- Aliasing restrictions.
+- Suspension and destruction interactions.
+- Cross-thread ownership transfer.
+
+### 8.2 Dataflow correctness
+
+Ownership analysis must be validated across:
+
+- Branches.
+- Loops.
+- Match expressions.
+- Early returns.
+- Error propagation.
+- Panic paths.
+- Function calls.
+- Closures.
+- Async suspension.
+- Task cancellation.
+- Destructors.
+- Partial initialization.
+
+A variable must not become initialized or available on a control-flow path where the language semantics do not permit it.
+
+### 8.3 Safe-code guarantees
+
+The compiler must test that safe Tether code cannot bypass the language's mandatory ownership and memory-safety restrictions through:
+
+- Optimization.
+- Generic instantiation.
+- Macro expansion.
+- Cross-module calls.
+- Inline attributes.
+- FFI declarations.
+- Invalid metadata.
+- Malformed intermediate representations.
+
+### 8.4 Negative testing
+
+Invalid ownership programs are essential test inputs.
+
+The compiler must reject cases involving:
+
+- Use after move.
+- Dangling references.
+- Conflicting mutable borrows.
+- Invalid lifetime escape.
+- Invalid destructor behavior.
+- Concurrent mutable access without synchronization.
+- Invalid ownership transfer.
+- Reclamation with outstanding references.
+
+---
+
+## 9. Effect and execution-context verification
+
+The effect system must be tested against TTH-007.
+
+Testing must cover:
+
+- Missing effect declarations.
+- Undeclared transitive effects.
+- Effect widening.
+- Invalid effect conversion.
+- Effect polymorphism, if supported.
+- Function-pointer effects.
+- Callback effects.
+- Destructor effects.
+- Allocation effects.
+- Blocking effects.
+- Panic effects.
+- Hardware effects.
+- FFI effects.
+- Compile-time effects.
+
+Execution-context testing must include:
+
+- Task context.
+- Interrupt context.
+- NMI context.
+- Atomic section.
+- Async polling.
+- Boot.
+- Shutdown.
+- Panic handling.
+- Constant evaluation.
+
+The compiler must reject operations whose effects are incompatible with the declared execution context.
+
+An optimized program must not perform effects prohibited by its source-level contract.
+
+---
+
+## 10. Memory-model verification
+
+Memory-model correctness requires both static analysis testing and generated-code validation.
+
+### 10.1 Memory safety
+
+The compiler must preserve:
+
+- Bounds requirements.
+- Alignment requirements.
+- Initialization validity.
+- Pointer provenance.
+- Object lifetime.
+- Ownership identity.
+- Memory permissions.
+- Allocation and reclamation contracts.
+- Address-space restrictions.
+
+### 10.2 Pointer semantics
+
+Testing must cover:
+
+- Null pointers.
+- Dangling pointers.
+- Invalid pointer arithmetic.
+- Provenance preservation.
+- Integer-to-pointer conversions.
+- Pointer comparisons.
+- Pointer casts.
+- Exposed-address operations.
+- Address-space conversions.
+- Device pointers.
+
+The compiler must not infer stronger pointer validity than the language establishes.
+
+### 10.3 Aliasing
+
+Generated LLVM IR must not contain unjustified aliasing assumptions.
+
+In particular, alias metadata must only be emitted when the source-language guarantees establish the corresponding properties.
+
+Incorrect alias metadata can cause LLVM optimization to introduce invalid behavior while still producing structurally valid IR.
+
+### 10.4 Initialization
+
+Testing must cover:
+
+- Uninitialized storage.
+- Partial initialization.
+- Aggregate initialization.
+- Destruction of initialized fields.
+- Invalid enum discriminants.
+- Invalid boolean representations.
+- Padding behavior.
+- Zero-sized objects.
+
+### 10.5 Memory permissions
+
+Compiler and runtime tests must validate that memory-protection requirements remain consistent with TTH-005.
+
+Executable-memory permissions, writable mappings, and privileged memory operations must not be inferred from ordinary pointer types.
+
+---
+
+## 11. Concurrency and atomic-memory-model verification
+
+Concurrency requires a separate verification program because many concurrency defects are not observable in ordinary single-threaded tests.
+
+### 11.1 Static concurrency checks
+
+The compiler must test:
+
+- Send and Sync-like constraints.
+- Shared-state restrictions.
+- Mutable-access exclusivity.
+- Ownership transfer.
+- Atomic type restrictions.
+- Atomic ordering validation.
+- Invalid lock usage.
+- Suspension while holding restricted resources.
+- Interrupt-context restrictions.
+- Reclamation requirements.
+
+### 11.2 Memory-ordering validation
+
+Every supported atomic operation must be tested with valid and invalid orderings.
+
+The compiler must reject invalid combinations, including invalid compare-exchange success and failure orderings.
+
+### 11.3 Litmus testing
+
+The compiler and backend integration must support memory-model litmus tests.
+
+These tests should cover:
+
+- Relaxed operations.
+- Acquire and release.
+- Read-modify-write operations.
+- Sequential consistency.
+- Fences.
+- Atomic coherence.
+- Message passing.
+- Store buffering.
+- Load buffering.
+- Dependency-sensitive behavior where relevant.
+- Mixed atomic and non-atomic access.
+- Architecture-specific lowering.
+
+The expected allowed outcomes must come from the Tether memory-model specification, not an assumed host-architecture behavior.
+
+### 11.4 Concurrency model checking
+
+Bounded model checking should be used for small concurrent programs.
+
+Results must record:
+
+- Number of threads or tasks.
+- Execution bounds.
+- Scheduler assumptions.
+- Memory-model assumptions.
+- Fairness assumptions.
+- Atomic capabilities.
+- Whether the state space was exhausted.
+
+A bounded model-checking result MUST NOT be presented as an unbounded proof.
+
+### 11.5 Generated-code testing
+
+Concurrency tests must execute compiled programs on supported target architectures where possible.
+
+Testing only on one host architecture cannot establish correct lowering for all targets.
+
+---
+
+## 12. Control-flow and expression verification
+
+The compiler must validate the semantics defined by TTH-016.
+
+Required coverage includes:
+
+- Left-to-right evaluation.
+- Single evaluation of expressions where required.
+- Short-circuit behavior.
+- Match exhaustiveness.
+- Pattern binding.
+- Guard evaluation.
+- Move and borrow behavior in patterns.
+- Loop semantics.
+- Break and continue.
+- Return semantics.
+- Cleanup ordering.
+- Temporary lifetimes.
+- Partial initialization.
+- Definite initialization.
+- Diverging expressions.
+- Never-type handling.
+- Constant evaluation.
+
+The compiler must test that optimization does not reorder observable operations in ways prohibited by the language.
+
+### 12.1 Control-flow graph validation
+
+Control-flow representations must satisfy their declared invariants.
+
+Testing must cover:
+
+- Reachability.
+- Dominance.
+- Post-dominance.
+- Loop construction.
+- Critical edges.
+- Terminator correctness.
+- Return paths.
+- Unreachable blocks.
+- Exceptional or panic paths.
+- Cleanup blocks.
+
+Malformed control-flow representations must be rejected before LLVM lowering.
+
+---
+
+## 13. Compile-time evaluator and macro verification
+
+The compile-time execution implementation must be tested against TTH-017.
+
+### 13.1 Constant evaluator
+
+Testing must cover:
+
+- Arithmetic semantics.
+- Overflow behavior.
+- Floating-point behavior.
+- Recursive evaluation.
+- Termination limits.
+- Compile-time memory limits.
+- Target-dependent constants.
+- Type-level expressions.
+- Pointer provenance.
+- Compile-time value escape.
+- Error reporting.
+
+Compile-time results must not change because of optimization level.
+
+### 13.2 Macro expansion
+
+Testing must cover:
+
+- Declarative expansion.
+- Procedural expansion.
+- Hygiene.
+- Identifier resolution.
+- Expansion order.
+- Generated declarations.
+- Generated type checking.
+- Generated ownership checking.
+- Generated effect checking.
+- Expansion resource limits.
+- Recursive expansion.
+- Error source mapping.
+
+Macro-generated code must undergo the same required semantic checks as handwritten source.
+
+### 13.3 Isolation
+
+Procedural macro tests must attempt unauthorized access to:
+
+- Files.
+- Directories.
+- Environment variables.
+- Network resources.
+- Other processes.
+- Compiler memory.
+- Build secrets.
+- Unspecified dependencies.
+
+The execution environment must enforce the selected capability policy.
+
+### 13.4 Determinism
+
+The same declared compile-time inputs must produce equivalent generated output.
+
+Nondeterministic behavior must be detected and attributed to its input source or environment dependency.
+
+---
+
+## 14. LLVM integration verification
+
+LLVM is the backend optimization and code-generation system.
+
+Tether remains responsible for its source-language semantics and for the correctness of its lowering into LLVM IR.
+
+### 14.1 LLVM IR construction
+
+Tether-generated LLVM IR must satisfy the structural and semantic requirements expected by LLVM.
+
+Validation must include:
+
+- Well-formed functions.
+- Correct control-flow structure.
+- Valid types.
+- Correct calling conventions.
+- Valid attributes.
+- Correct address spaces.
+- Correct alignment.
+- Valid metadata.
+- Valid atomic operations.
+- Valid intrinsic usage.
+- Correct target triple and data layout.
+
+### 14.2 LLVM verification
+
+LLVM's IR verifier must be used to detect structurally invalid IR.
+
+However:
+
+**Passing LLVM's IR verifier does not establish that the generated IR correctly represents the original Tether program.**
+
+Structural validity and semantic preservation are separate obligations.
+
+### 14.3 Lowering correctness
+
+The Tether-to-LLVM lowering must be validated against source semantics.
+
+Potential techniques include:
+
+- Formal proofs of lowering rules.
+- Translation validation.
+- Differential execution.
+- Property-based comparison.
+- Small-program exhaustive evaluation.
+- Independent semantic models.
+- Carefully specified IR invariants.
+
+The exact combination of techniques remains open.
+
+### 14.4 Optimization responsibility
+
+LLVM owns backend optimization.
+
+Tether must not introduce a parallel optimization framework to duplicate LLVM.
+
+The verification program must nevertheless test that LLVM optimizations preserve Tether-visible behavior.
+
+This may involve:
+
+- LLVM regression testing.
+- Optimization-level comparison.
+- Translation validation.
+- Differential testing.
+- Backend-specific testing.
+- Reproducible compiler-version qualification.
+
+### 14.5 LLVM version changes
+
+LLVM upgrades are compiler changes with potential semantic consequences.
+
+An LLVM version change must trigger the validation requirements associated with affected targets, lowering rules, intrinsics, attributes, atomics, and code-generation paths.
+
+A successful LLVM build is not sufficient evidence of compatibility.
+
+### 14.6 Target-specific features
+
+The compiler must validate target configuration and feature selection.
+
+Testing must cover:
+
+- CPU feature sets.
+- ABI selection.
+- Data layout.
+- Pointer widths.
+- Atomic capabilities.
+- Alignment requirements.
+- Calling conventions.
+- Intrinsic availability.
+- Architecture-specific instruction constraints.
+
+---
+
+## 15. Machine-code and executable verification
+
+Generated machine code must be tested beyond LLVM IR validation.
+
+### 15.1 Functional execution tests
+
+Programs with known semantics must be compiled and executed.
+
+Their observable results must be compared with the expected source-level behavior.
+
+### 15.2 Machine-code inspection
+
+Inspection tools may verify:
+
+- Calling convention compliance.
+- Stack alignment.
+- Register preservation.
+- Return-value conventions.
+- Function prologues and epilogues.
+- Atomic instruction selection.
+- Memory barriers.
+- Address-space handling.
+- Relocation correctness.
+- ABI compatibility.
+
+Inspection is evidence for targeted properties, not a replacement for semantic testing.
+
+### 15.3 Execution environment
+
+Tests must distinguish failures caused by:
+
+- The compiler.
+- LLVM.
+- The linker.
+- The runtime.
+- The operating system.
+- The emulator.
+- The hardware.
+- The test harness.
+
+Test reports must preserve enough information to identify the failing layer.
+
+---
+
+## 16. Formal verification architecture
+
+Formal verification is a first-class part of the Tether compiler verification strategy.
+
+The implementation must distinguish formal specifications, verified algorithms, checked proof artifacts, and unverified implementation code.
+
+### 16.1 Formal specifications
+
+Each major subsystem should have a formal model of its relevant behavior.
+
+Potential models include:
+
+- Lexer and parser correctness.
+- Type-system soundness.
+- Ownership-state transitions.
+- Borrowing validity.
+- Lifetime constraints.
+- Effect propagation.
+- Control-flow correctness.
+- Memory provenance.
+- Atomic memory-model behavior.
+- Constant evaluation.
+- Macro hygiene.
+- LLVM lowering.
+- Runtime initialization.
+
+A model must identify its relationship to the normative language specification.
+
+### 16.2 Proof obligations
+
+Each formal proof must define:
+
+- The property being proved.
+- The system being modeled.
+- Preconditions.
+- Assumptions.
+- Environment restrictions.
+- The proof method.
+- The proof checker.
+- Known limitations.
+- The exact implementation correspondence.
+
+A proof about an abstract model does not automatically prove that the compiler implementation follows that model.
+
+Implementation correspondence must itself be addressed.
+
+### 16.3 Proof assistants and SMT solvers
+
+TTH-006 establishes the formal verification foundation.
+
+The compiler verification system may use:
+
+- Lean 4 for theorem development and proof checking.
+- cvc5 and Z3 for automated SMT solving.
+- Specialized model checkers for concurrency and state-space exploration.
+- Property-based and translation-validation tools.
+
+The use of these tools does not automatically make their outputs trusted.
+
+### 16.4 Independent proof checking
+
+Solver-generated proof artifacts SHOULD be checked independently where the solver is not intended to be part of the trusted computing base.
+
+A proof result without a trustworthy checking path must be classified accordingly.
+
+### 16.5 Formal proof boundaries
+
+Formal verification must distinguish:
+
+1. Correctness of the language semantics.
+2. Correctness of a mathematical compiler model.
+3. Correctness of individual algorithms.
+4. Correctness of implementation code relative to a model.
+5. Correctness of Tether-to-LLVM lowering.
+6. Correctness of LLVM optimization.
+7. Correctness of final machine code.
+8. Correctness of the execution hardware and runtime environment.
+
+A proof at one boundary does not discharge obligations at the others.
+
+### 16.6 Verification assumptions
+
+Every proof must list assumptions about:
+
+- Integer arithmetic.
+- Memory representation.
+- Compiler runtime.
+- LLVM behavior.
+- Target architecture.
+- Calling conventions.
+- Scheduler behavior.
+- Atomic operations.
+- External functions.
+- Hardware behavior.
+- Build configuration.
+
+Assumptions must not be hidden inside proof infrastructure.
+
+---
+
+## 17. Property-based testing
+
+The compiler should support property-based generation of source programs and intermediate representations.
+
+### 17.1 General requirements
+
+Generators must produce:
+
+- Valid programs.
+- Invalid programs.
+- Boundary cases.
+- Deeply nested programs.
+- Generic programs.
+- Concurrent programs.
+- Compile-time programs.
+- Unsafe programs.
+- FFI programs.
+- Programs with complex control flow.
+
+The generator must distinguish programs expected to compile from programs expected to be rejected.
+
+### 17.2 Compiler properties
+
+Potential properties include:
+
+- Parsing and pretty-printing round trips.
+- Stable name resolution.
+- Deterministic type checking.
+- Equivalent evaluation of supported constant expressions.
+- Preservation of expression evaluation order.
+- Consistent compile-time evaluation.
+- Valid IR construction.
+- Preservation under permitted source transformations.
+- Consistent diagnostics for equivalent invalid programs.
+
+### 17.3 Shrinking
+
+Property-based failures should be minimized.
+
+A failing generated program should be reduced while preserving the observed defect.
+
+Shrinking must not silently transform a valid failing input into a different class of failure.
+
+### 17.4 Generator correctness
+
+Generators are themselves software and must be tested.
+
+Their assumptions and accepted-input constraints must be explicit.
+
+---
+
+## 18. Fuzz testing
+
+Fuzzing must be applied to the compiler's externally reachable parsing and processing surfaces.
+
+### 18.1 Fuzzing targets
+
+Potential fuzzing targets:
+
+- Lexer.
+- Parser.
+- Name resolver.
+- Type checker.
+- Generic instantiation.
+- Ownership analyzer.
+- Lifetime analyzer.
+- Effect checker.
+- Control-flow construction.
+- Compile-time evaluator.
+- Macro expander.
+- Reflection implementation.
+- Tether semantic IR validation.
+- LLVM IR generation.
+- Diagnostic formatting.
+- Module loader.
+- Build metadata parser.
+- Linker integration.
+- Runtime interfaces.
+
+### 18.2 Fuzzing classes
+
+Testing should include:
+
+- Random byte fuzzing.
+- Grammar-aware source fuzzing.
+- Structure-aware AST fuzzing.
+- Typed program generation.
+- Invalid-program fuzzing.
+- Mutation-based fuzzing.
+- Differential fuzzing.
+- Stateful build-system fuzzing.
+
+### 18.3 Failure classification
+
+Fuzzing must detect:
+
+- Crashes.
+- Panics.
+- Memory corruption.
+- Undefined behavior in compiler implementation code.
+- Deadlocks.
+- Unbounded resource consumption.
+- Invalid compiler output.
+- Incorrect successful compilation.
+- Incorrect rejection.
+- Diagnostic corruption.
+- Nondeterministic results.
+
+### 18.4 Reproducibility
+
+Every discovered failure must be reproducible from a retained input and compiler revision.
+
+Crashes that cannot be reproduced reliably must still be recorded with the available execution environment and diagnostic information.
+
+---
+
+## 19. Differential testing
+
+Differential testing compares independent execution or implementation paths.
+
+### 19.1 Reference implementations
+
+Potential references include:
+
+- A formal interpreter for a subset of Tether.
+- A reference constant evaluator.
+- An independent semantic model.
+- A previous stable compiler release.
+- C or Rust implementations where an ABI contract is being tested.
+- Multiple target execution environments.
+- An independently implemented test oracle.
+
+Reference implementations must not share all critical implementation logic with the component under test.
+
+Shared defects can make differential agreement meaningless.
+
+### 19.2 Differential compiler testing
+
+A source program may be compiled under multiple configurations.
+
+Comparison targets include:
+
+- Debug and release compilation.
+- Different LLVM optimization levels.
+- Different supported LLVM versions.
+- Different target architectures.
+- Different compiler builds.
+- Different lowering configurations.
+
+All differences must be evaluated against the source-language semantics.
+
+### 19.3 Differential evaluation
+
+For subsets of Tether with an executable reference semantics, the compiler's result should be compared with reference evaluation.
+
+The comparison must account for:
+
+- Integer width.
+- Overflow behavior.
+- Floating-point semantics.
+- Target-dependent values.
+- Permitted nondeterminism.
+- Observable side effects.
+
+### 19.4 Limits
+
+Differential agreement is not a proof of correctness when both implementations share the same incorrect assumptions.
+
+The independence of the comparison path must be documented.
+
+---
+
+## 20. Metamorphic testing
+
+Metamorphic testing validates relationships between programs whose precise outputs may not be known in advance.
+
+Potential transformations include:
+
+- Renaming local variables without changing binding relationships.
+- Introducing semantically equivalent block expressions.
+- Replacing equivalent constant expressions.
+- Reordering independent declarations where permitted.
+- Splitting or combining equivalent expressions.
+- Introducing permitted no-op conversions.
+- Reorganizing modules without changing visibility or resolution.
+- Recompiling with different optimization levels.
+- Rebuilding with different parallel compilation schedules.
+- Reformatting source code.
+- Applying semantics-preserving refactorings.
+
+The compiler must preserve observable behavior under transformations proven to preserve the relevant source semantics.
+
+Metamorphic transformations must have documented preconditions.
+
+An invalid transformation must not be treated as a compiler failure merely because it changes program behavior.
+
+---
+
+## 21. Conformance testing
+
+The language specifications define normative requirements.
+
+The compiler must maintain a conformance suite that links tests to these requirements.
+
+### 21.1 Requirement traceability
+
+Every normative language requirement must have an identified verification status.
+
+The traceability system should connect:
+
+```text
+Specification Requirement
+          |
+          v
+Formal Property, Test, or Both
+          |
+          v
+Implementation Component
+          |
+          v
+Verification Result
+          |
+          v
+Release Evidence
+```
+
+### 21.2 Positive conformance
+
+Valid programs must be accepted and behave according to their defined semantics.
+
+### 21.3 Negative conformance
+
+Invalid programs must be rejected with the appropriate diagnostic category.
+
+The compiler must not accept invalid programs simply because a downstream component can process their representation.
+
+### 21.4 Versioned conformance suites
+
+The conformance suite must be versioned independently enough to distinguish changes in:
+
+- Language requirements.
+- Test implementation.
+- Compiler implementation.
+- Target support.
+
+A test removed from the suite must have a documented reason.
+
+### 21.5 Specification changes
+
+When a normative specification changes, affected tests and proof obligations must be identified.
+
+The compiler must not claim conformance to an obsolete specification revision while silently adopting incompatible semantics.
+
+---
+
+## 22. Standard-library and runtime verification
+
+The compiler verification program must include standard-library and runtime integration tests.
+
+### 22.1 Standard library
+
+The standard library must be tested against TTH-018 contracts.
+
+Coverage includes:
+
+- API correctness.
+- Type correctness.
+- Allocation behavior.
+- Ownership behavior.
+- Concurrency guarantees.
+- Error propagation.
+- Effect declarations.
+- Target restrictions.
+- ABI behavior.
+- Documentation guarantees.
+
+### 22.2 Runtime
+
+Runtime tests must include:
+
+- Startup.
+- Initialization ordering.
+- Stack behavior.
+- TLS.
+- Allocation provider integration.
+- Panic handling.
+- Thread and task integration.
+- Synchronization.
+- Shutdown.
+- Runtime failure behavior.
+
+### 22.3 Freestanding verification
+
+The compiler must be tested on freestanding targets without accidental hosted dependencies.
+
+The test must inspect actual link dependencies and generated artifacts.
+
+### 22.4 Cross-component testing
+
+The compiler, standard library, runtime, and target platform must be tested as an integrated system.
+
+Independent unit-test success does not establish correct integration.
+
+---
+
+## 23. FFI and ABI verification
+
+### 23.1 C ABI testing
+
+Testing must cover TTH-011.
+
+Required properties include:
+
+- Calling convention.
+- Argument placement.
+- Return-value representation.
+- Aggregate layout.
+- Alignment.
+- Symbol naming.
+- Stack behavior.
+- Variadic calls, where supported.
+- Function-pointer compatibility.
+- TLS behavior.
+- Foreign allocation boundaries.
+- Panic containment.
+
+### 23.2 Rust interoperability testing
+
+Testing must cover TTH-012.
+
+The compiler must not assume stability of Rust's native ABI without a specified interoperability contract.
+
+### 23.3 ABI differential tests
+
+For supported platforms, Tether and reference C implementations should compare:
+
+- `sizeof`.
+- Alignment.
+- Field offsets.
+- Aggregate passing.
+- Aggregate returns.
+- Calling conventions.
+- Function-pointer representations.
+- Symbol names.
+- Variadic argument behavior.
+
+### 23.4 Cross-target ABI tests
+
+An ABI result on one architecture must not be used as evidence of correctness for another architecture.
+
+Every supported ABI configuration requires relevant target-specific tests.
+
+---
+
+## 24. Diagnostics verification
+
+Diagnostics affect compiler usability and are also part of error-handling correctness.
+
+### 24.1 Diagnostic properties
+
+Tests must cover:
+
+- Correct error classification.
+- Correct source location.
+- Correct source span.
+- Correct expansion trace.
+- Correct related-location references.
+- Correct diagnostic ordering policy.
+- Correct severity.
+- Stable machine-readable output.
+- No fabricated source references.
+
+### 24.2 Diagnostic recovery
+
+When compilation continues after an error, the compiler must preserve internal invariants.
+
+Error recovery must not create invalid state that later causes misleading secondary failures.
+
+### 24.3 Internal compiler errors
+
+Internal compiler errors must be distinguishable from user-facing language errors.
+
+The compiler must preserve enough context to identify the failing phase and internal invariant.
+
+### 24.4 Diagnostic compatibility
+
+Machine-readable diagnostic formats must have a defined compatibility policy.
+
+Tooling must not be forced to parse unstable human-readable prose as its primary interface.
+
+---
+
+## 25. Determinism and reproducible compilation
+
+### 25.1 Deterministic results
+
+Given identical declared inputs and compilation configuration, the compiler should produce equivalent outputs.
+
+The exact reproducibility requirement must distinguish:
+
+- Semantic equivalence.
+- Stable intermediate representation.
+- Byte-identical object files.
+- Byte-identical executables.
+- Stable diagnostics.
+- Stable build metadata.
+
+These are different guarantees.
+
+### 25.2 Parallel compilation
+
+Parallel compilation must not alter program semantics.
+
+The compiler must test:
+
+- Parallel module compilation.
+- Concurrent generic instantiation.
+- Parallel compile-time evaluation.
+- Parallel code generation.
+- Concurrent cache access.
+- Diagnostic aggregation.
+- Incremental build consistency.
+
+### 25.3 Build inputs
+
+Reproducibility testing must account for:
+
+- Compiler version.
+- Language specification version.
+- LLVM version.
+- Target triple.
+- CPU features.
+- Build flags.
+- Compile-time dependencies.
+- Environment inputs.
+- Standard-library revision.
+- Runtime revision.
+- Linker version.
+- External libraries.
+
+### 25.4 Hidden inputs
+
+The compiler must not silently rely on unspecified host environment state where the language or build configuration requires determinism.
+
+---
+
+## 26. Performance and resource regression testing
+
+Performance testing is required, but it must remain separate from correctness evidence.
+
+### 26.1 Compiler performance
+
+Benchmarks should measure:
+
+- Parsing throughput.
+- Type-checking time.
+- Ownership analysis time.
+- Effect analysis time.
+- Compile-time evaluation time.
+- Macro expansion time.
+- LLVM IR generation time.
+- LLVM optimization time.
+- Backend code generation time.
+- Link time.
+- Peak memory consumption.
+- Incremental build time.
+- Cold-build time.
+
+### 26.2 Compiler scalability
+
+Tests must include projects varying in:
+
+- Source-file count.
+- Total source size.
+- Generic instantiation count.
+- Type complexity.
+- Module dependency depth.
+- Macro expansion size.
+- Control-flow complexity.
+- Concurrency complexity.
+- LLVM IR size.
+- Number of compilation units.
+
+### 26.3 Regression classification
+
+Performance regressions must be distinguished from correctness regressions.
+
+A faster compiler is not correct merely because it produces code sooner.
+
+A performance improvement that violates a language guarantee is a correctness failure.
+
+### 26.4 Resource limits
+
+The compiler must have defined behavior under resource exhaustion.
+
+Testing must cover:
+
+- Memory exhaustion.
+- Stack exhaustion.
+- Excessive recursion.
+- Excessive generic instantiation.
+- Excessive macro expansion.
+- Excessive diagnostic output.
+- Excessive LLVM IR generation.
+- Excessive compilation concurrency.
+
+---
+
+## 27. Security verification
+
+The compiler is exposed to potentially malicious source code and build inputs.
+
+Its attack surface includes:
+
+- Source parsers.
+- Module loaders.
+- Dependency resolution.
+- Compile-time programs.
+- Procedural macros.
+- Build scripts.
+- Generated source.
+- Linker integration.
+- Debug-information generation.
+- Diagnostic formatting.
+- Compiler caches.
+- External tool invocation.
+
+### 27.1 Adversarial inputs
+
+Security testing must include malformed and adversarial:
+
+- Source files.
+- Module manifests.
+- Package metadata.
+- Macro programs.
+- Compile-time inputs.
+- FFI declarations.
+- Debug metadata.
+- Generated files.
+- Object files.
+- Linker inputs.
+
+### 27.2 Isolation
+
+Compile-time execution and external compiler tools must respect the isolation and capability requirements established by TTH-017.
+
+Compiler subprocesses must not receive unnecessary authority.
+
+### 27.3 Memory safety of compiler implementation
+
+The compiler implementation itself must be checked for:
+
+- Out-of-bounds access.
+- Use-after-free.
+- Invalid pointer use.
+- Integer overflow.
+- Race conditions.
+- Data corruption.
+- Improper resource handling.
+- Invalid unsafe-code assumptions.
+
+### 27.4 Supply-chain integrity
+
+Compiler dependencies, LLVM, standard-library components, and runtime providers must have traceable versions and provenance.
+
+The verification system must distinguish verified source inputs from merely downloaded or trusted inputs.
+
+---
+
+## 28. Bootstrapping and self-hosting verification
+
+If Tether's compiler is eventually implemented in Tether, the bootstrapping process becomes part of the compiler verification program.
+
+### 28.1 Bootstrap stages
+
+A bootstrap chain may involve:
+
+- A compiler written in another language.
+- An initial Tether compiler.
+- A compiler capable of compiling its own implementation.
+- A subsequent compiler produced by the previous compiler.
+- Repeated self-compilation.
+
+The exact bootstrap architecture is unresolved.
+
+### 28.2 Bootstrap correctness
+
+Each stage must record:
+
+- Compiler identity.
+- Compiler version.
+- Source revision.
+- Build configuration.
+- Target configuration.
+- Dependency versions.
+- Generated artifacts.
+- Verification results.
+
+### 28.3 Stage comparison
+
+Successive compiler stages should be compared for:
+
+- Semantic equivalence.
+- Output consistency.
+- Determinism.
+- Unexpected binary changes.
+- Diagnostic differences.
+- Performance changes.
+
+Byte-identical output may be a useful property but is not, by itself, proof of correctness.
+
+### 28.4 Trust in the initial compiler
+
+Self-hosting does not eliminate trust in the compiler that initially built the self-hosting implementation.
+
+The bootstrap chain must explicitly identify its initial trust root.
+
+### 28.5 Bootstrap attacks
+
+Testing must consider malicious or compromised compiler stages that attempt to introduce behavior not represented in the compiler source being built.
+
+---
+
+## 29. Continuous integration and verification infrastructure
+
+### 29.1 Required CI stages
+
+The compiler's CI system must support separate stages for:
+
+1. Formatting and source-quality checks.
+2. Static analysis.
+3. Unit tests.
+4. Integration tests.
+5. Conformance tests.
+6. Property-based tests.
+7. Fuzz-regression tests.
+8. Differential tests.
+9. Formal proof checking.
+10. LLVM integration tests.
+11. Target-specific tests.
+12. ABI tests.
+13. Standard-library and runtime tests.
+14. Reproducibility tests.
+15. Performance benchmarks.
+16. Security tests.
+
+The exact scheduling and execution tiers remain open.
+
+### 29.2 Required failure behavior
+
+A mandatory verification failure must prevent the corresponding release qualification.
+
+The CI system must not report a release as fully qualified when required tests or proofs were skipped.
+
+### 29.3 Test result retention
+
+CI results must retain:
+
+- Test identifiers.
+- Compiler revision.
+- Test inputs.
+- Target configuration.
+- Logs.
+- Failure classifications.
+- Relevant artifacts.
+- Proof-checking results.
+- Benchmark measurements.
+
+### 29.4 Test isolation
+
+Tests must be isolated sufficiently to prevent one failed or malicious test from corrupting unrelated verification work.
+
+### 29.5 Flaky tests
+
+A flaky test must not be silently ignored.
+
+Its status, failure rate, suspected cause, and effect on release qualification must be recorded.
+
+A test that is nondeterministic because of a real compiler defect must not be dismissed as ordinary test instability.
+
+---
+
+## 30. Compiler release qualification
+
+A compiler release must satisfy explicit verification requirements.
+
+### 30.1 Release evidence
+
+A release candidate must identify:
+
+- Compiler revision.
+- Supported language specification revisions.
+- Supported target configurations.
+- LLVM version.
+- Runtime compatibility.
+- Standard-library compatibility.
+- Test-suite results.
+- Formal verification status.
+- Known correctness defects.
+- Known unsupported features.
+- Security advisories.
+- Reproducibility status.
+
+### 30.2 Known defects
+
+Known compiler defects must be classified by severity and affected scope.
+
+A release must not claim a safety guarantee that is known to be invalidated by an unresolved compiler defect.
+
+### 30.3 Regression protection
+
+Every confirmed compiler correctness defect should produce a regression test where practical.
+
+The test must reproduce the original failure or verify the corrected invariant.
+
+### 30.4 Specification conformance
+
+A release must identify its conformance status against each applicable normative TTH specification.
+
+Unsupported or partially implemented features must be listed explicitly.
+
+---
+
+## 31. Required invariants
+
+| ID | Invariant |
+|---|---|
+| TTH-019-INV-001 | Every compiler phase has defined input and output invariants |
+| TTH-019-INV-002 | Accepted source programs satisfy the applicable semantic requirements |
+| TTH-019-INV-003 | Invalid source programs cannot silently enter successful code generation |
+| TTH-019-INV-004 | Compiler phase failures are distinguishable from valid program rejection |
+| TTH-019-INV-005 | Type checking rejects invalid type operations |
+| TTH-019-INV-006 | Ownership analysis preserves borrow and move semantics |
+| TTH-019-INV-007 | Lifetime analysis rejects invalid lifetime escape |
+| TTH-019-INV-008 | Safe code cannot bypass mandatory safety rules through lowering |
+| TTH-019-INV-009 | Effect checking preserves transitive effect requirements |
+| TTH-019-INV-010 | Execution-context restrictions remain enforced after lowering |
+| TTH-019-INV-011 | Control-flow lowering preserves specified evaluation order |
+| TTH-019-INV-012 | Cleanup ordering follows the language specification |
+| TTH-019-INV-013 | Memory provenance is preserved through lowering |
+| TTH-019-INV-014 | Generated LLVM alias metadata is justified by source guarantees |
+| TTH-019-INV-015 | Memory initialization rules remain valid after optimization |
+| TTH-019-INV-016 | Atomic operations preserve the Tether memory model |
+| TTH-019-INV-017 | Invalid atomic orderings are rejected |
+| TTH-019-INV-018 | Concurrency lowering cannot introduce prohibited data races |
+| TTH-019-INV-019 | Compile-time evaluation follows specified language semantics |
+| TTH-019-INV-020 | Macro-generated code undergoes ordinary semantic validation |
+| TTH-019-INV-021 | Compile-time and macro execution limits are enforced |
+| TTH-019-INV-022 | Compile-time behavior is deterministic for identical declared inputs |
+| TTH-019-INV-023 | Tether-to-LLVM lowering preserves source-level observable behavior |
+| TTH-019-INV-024 | LLVM IR verification is not treated as proof of source-level correctness |
+| TTH-019-INV-025 | LLVM optimization remains under LLVM's backend responsibility |
+| TTH-019-INV-026 | LLVM version changes trigger relevant backend validation |
+| TTH-019-INV-027 | Target-specific lowering respects the selected target ABI and data layout |
+| TTH-019-INV-028 | Generated machine code preserves required calling conventions |
+| TTH-019-INV-029 | FFI lowering preserves declared interoperability contracts |
+| TTH-019-INV-030 | Runtime and standard-library integration preserves their documented guarantees |
+| TTH-019-INV-031 | Formal proofs identify all relevant assumptions |
+| TTH-019-INV-032 | Solver output is not trusted without the required validation path |
+| TTH-019-INV-033 | Formal verification claims are restricted to the properties actually proved |
+| TTH-019-INV-034 | Test results are traceable to compiler and specification revisions |
+| TTH-019-INV-035 | Property-based and fuzz-generated failures are reproducible where possible |
+| TTH-019-INV-036 | Differential testing accounts for shared implementation assumptions |
+| TTH-019-INV-037 | Metamorphic tests use transformations with documented semantic preconditions |
+| TTH-019-INV-038 | Compiler diagnostics preserve valid source provenance |
+| TTH-019-INV-039 | Deterministic compilation guarantees are explicitly distinguished from semantic equivalence |
+| TTH-019-INV-040 | Resource exhaustion cannot silently produce a successful incomplete compilation |
+| TTH-019-INV-041 | Compiler implementation defects cannot be reported as ordinary user errors |
+| TTH-019-INV-042 | Compiler dependencies and trusted components are identifiable |
+| TTH-019-INV-043 | Self-hosting does not eliminate explicit bootstrap trust requirements |
+| TTH-019-INV-044 | Mandatory release verification failures block release qualification |
+| TTH-019-INV-045 | Confirmed correctness defects receive regression coverage where practical |
+| TTH-019-INV-046 | Every release declares its supported targets and conformance status |
+
+---
+
+## 32. Required test suites
+
+### Frontend
+
+- TTH-019-TEST-001: Lexer valid-input conformance.
+- TTH-019-TEST-002: Lexer malformed-input rejection.
+- TTH-019-TEST-003: Numeric literal boundary behavior.
+- TTH-019-TEST-004: Unicode identifier handling.
+- TTH-019-TEST-005: String escape validation.
+- TTH-019-TEST-006: Parser grammar conformance.
+- TTH-019-TEST-007: Parser precedence and associativity.
+- TTH-019-TEST-008: Parser malformed-input recovery.
+- TTH-019-TEST-009: Deeply nested syntax.
+- TTH-019-TEST-010: Name-resolution scope correctness.
+- TTH-019-TEST-011: Name shadowing correctness.
+- TTH-019-TEST-012: Visibility enforcement.
+- TTH-019-TEST-013: Cross-module resolution.
+- TTH-019-TEST-014: Cyclic dependency detection.
+- TTH-019-TEST-015: Generated declaration resolution.
+
+### Type system and safety analysis
+
+- TTH-019-TEST-016: Primitive type checking.
+- TTH-019-TEST-017: Aggregate type checking.
+- TTH-019-TEST-018: Explicit type requirement enforcement.
+- TTH-019-TEST-019: Invalid conversion rejection.
+- TTH-019-TEST-020: Generic substitution correctness.
+- TTH-019-TEST-021: Generic constraint enforcement.
+- TTH-019-TEST-022: Recursive generic instantiation limits.
+- TTH-019-TEST-023: Aggregate layout validation.
+- TTH-019-TEST-024: Move semantics enforcement.
+- TTH-019-TEST-025: Mutable borrow exclusivity.
+- TTH-019-TEST-026: Shared borrow validity.
+- TTH-019-TEST-027: Dangling reference rejection.
+- TTH-019-TEST-028: Lifetime escape rejection.
+- TTH-019-TEST-029: Partial initialization analysis.
+- TTH-019-TEST-030: Partial destruction correctness.
+- TTH-019-TEST-031: Branch-sensitive ownership analysis.
+- TTH-019-TEST-032: Loop-sensitive ownership analysis.
+- TTH-019-TEST-033: Ownership across async suspension.
+- TTH-019-TEST-034: Destructor effect validation.
+- TTH-019-TEST-035: Safe-code memory-safety adversarial tests.
+
+### Effects, control flow, and concurrency
+
+- TTH-019-TEST-036: Missing effect declaration rejection.
+- TTH-019-TEST-037: Transitive effect enforcement.
+- TTH-019-TEST-038: Function-pointer effect validation.
+- TTH-019-TEST-039: Execution-context restriction enforcement.
+- TTH-019-TEST-040: Left-to-right expression evaluation.
+- TTH-019-TEST-041: Single-evaluation semantics.
+- TTH-019-TEST-042: Short-circuit evaluation.
+- TTH-019-TEST-043: Match exhaustiveness.
+- TTH-019-TEST-044: Pattern-binding ownership behavior.
+- TTH-019-TEST-045: Cleanup ordering on early return.
+- TTH-019-TEST-046: Cleanup ordering on error propagation.
+- TTH-019-TEST-047: Cleanup ordering on panic.
+- TTH-019-TEST-048: Control-flow graph invariant validation.
+- TTH-019-TEST-049: Invalid atomic ordering rejection.
+- TTH-019-TEST-050: Atomic coherence litmus tests.
+- TTH-019-TEST-051: Acquire/release behavior.
+- TTH-019-TEST-052: Sequential-consistency behavior.
+- TTH-019-TEST-053: Fence lowering.
+- TTH-019-TEST-054: Atomic and non-atomic access restrictions.
+- TTH-019-TEST-055: Concurrent ownership-transfer validation.
+- TTH-019-TEST-056: Interrupt-context concurrency restrictions.
+- TTH-019-TEST-057: Concurrent reclamation safety.
+- TTH-019-TEST-058: Bounded concurrency model checking.
+
+### Compile-time and macros
+
+- TTH-019-TEST-059: Constant evaluator arithmetic conformance.
+- TTH-019-TEST-060: Integer overflow evaluation.
+- TTH-019-TEST-061: Target-dependent constant evaluation.
+- TTH-019-TEST-062: Compile-time recursion exhaustion.
+- TTH-019-TEST-063: Compile-time memory exhaustion.
+- TTH-019-TEST-064: Compile-time pointer provenance.
+- TTH-019-TEST-065: Declarative macro expansion.
+- TTH-019-TEST-066: Procedural macro expansion.
+- TTH-019-TEST-067: Macro hygiene.
+- TTH-019-TEST-068: Macro expansion recursion.
+- TTH-019-TEST-069: Generated declaration type checking.
+- TTH-019-TEST-070: Generated declaration effect checking.
+- TTH-019-TEST-071: Procedural macro capability enforcement.
+- TTH-019-TEST-072: Compile-time reproducibility.
+
+### LLVM and target backend
+
+- TTH-019-TEST-073: Tether semantic IR invariant validation.
+- TTH-019-TEST-074: LLVM IR structural verification.
+- TTH-019-TEST-075: LLVM function signature lowering.
+- TTH-019-TEST-076: LLVM aggregate layout lowering.
+- TTH-019-TEST-077: Pointer provenance-sensitive lowering.
+- TTH-019-TEST-078: Alias metadata justification.
+- TTH-019-TEST-079: Atomic operation lowering.
+- TTH-019-TEST-080: Atomic fence lowering.
+- TTH-019-TEST-081: Memory intrinsic lowering.
+- TTH-019-TEST-082: Calling convention lowering.
+- TTH-019-TEST-083: LLVM optimization-level equivalence.
+- TTH-019-TEST-084: LLVM version qualification.
+- TTH-019-TEST-085: Target data-layout validation.
+- TTH-019-TEST-086: Machine-code stack alignment.
+- TTH-019-TEST-087: Register preservation.
+- TTH-019-TEST-088: Target-specific atomic instruction selection.
+- TTH-019-TEST-089: Linker relocation correctness.
+- TTH-019-TEST-090: Machine-code functional execution.
+
+### Formal and generated testing
+
+- TTH-019-TEST-091: Formal proof artifact validation.
+- TTH-019-TEST-092: Proof assumption inventory validation.
+- TTH-019-TEST-093: Solver certificate checking.
+- TTH-019-TEST-094: Property-based parser generation.
+- TTH-019-TEST-095: Property-based type-checking generation.
+- TTH-019-TEST-096: Property-based ownership generation.
+- TTH-019-TEST-097: Grammar-aware compiler fuzzing.
+- TTH-019-TEST-098: Malformed intermediate representation fuzzing.
+- TTH-019-TEST-099: Differential constant evaluation.
+- TTH-019-TEST-100: Differential compiler execution.
+- TTH-019-TEST-101: Metamorphic identifier-renaming tests.
+- TTH-019-TEST-102: Metamorphic source-reformatting tests.
+- TTH-019-TEST-103: Metamorphic optimization-level tests.
+- TTH-019-TEST-104: Fuzz failure reproduction.
+
+### Runtime, ABI, and release
+
+- TTH-019-TEST-105: C ABI differential comparison.
+- TTH-019-TEST-106: Rust interoperability boundary validation.
+- TTH-019-TEST-107: Runtime startup verification.
+- TTH-019-TEST-108: Runtime initialization-failure handling.
+- TTH-019-TEST-109: Runtime shutdown verification.
+- TTH-019-TEST-110: Freestanding dependency validation.
+- TTH-019-TEST-111: Standard-library conformance.
+- TTH-019-TEST-112: Panic-handler integration.
+- TTH-019-TEST-113: Compiler diagnostic source mapping.
+- TTH-019-TEST-114: Machine-readable diagnostic stability.
+- TTH-019-TEST-115: Parallel compilation determinism.
+- TTH-019-TEST-116: Incremental compilation consistency.
+- TTH-019-TEST-117: Reproducible compilation.
+- TTH-019-TEST-118: Compiler memory-exhaustion handling.
+- TTH-019-TEST-119: Compiler stack-exhaustion handling.
+- TTH-019-TEST-120: Compiler adversarial-input handling.
+- TTH-019-TEST-121: Compiler performance regression.
+- TTH-019-TEST-122: Compiler scalability benchmark.
+- TTH-019-TEST-123: Bootstrap stage consistency.
+- TTH-019-TEST-124: Release verification manifest completeness.
+
+---
+
+## 33. Cross-specification dependencies
+
+| Specification | Dependency |
+|---|---|
+| TTH-001 | Language philosophy and safety guarantees |
+| TTH-002 | Lexical structure and grammar |
+| TTH-003 | Type system |
+| TTH-004 | Ownership, borrowing, lifetimes, and aliasing |
+| TTH-005 | Memory model, allocation, storage, and provenance |
+| TTH-006 | Contracts and formal verification |
+| TTH-007 | Effect system and execution semantics |
+| TTH-008 | Concurrency and atomic memory model |
+| TTH-009 | Error handling and failure semantics |
+| TTH-010 | Unsafe operations and trusted computing base |
+| TTH-011 | C interoperability |
+| TTH-012 | Rust interoperability |
+| TTH-013 | Modules, packages, crates, and compilation units |
+| TTH-016 | Control flow, pattern matching, and expression semantics |
+| TTH-017 | Compile-time execution and metaprogramming |
+| TTH-018 | Standard library and runtime |
+
+TTH-019 is cross-cutting. It establishes implementation verification requirements for the preceding specifications and provides a verification framework for later language and compiler subsystems.
+
+---
+
+## 34. Open design questions
+
+These questions are intentionally unresolved.
+
+### Verification architecture
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-019-OQ-001 | Should compiler verification be organized around subsystem proofs, end-to-end semantic proofs, or a hybrid architecture? | Determines verification architecture and proof boundaries |
+| TTH-019-OQ-002 | What evidence level must each compiler subsystem meet before release? | Establishes qualification requirements |
+| TTH-019-OQ-003 | Should a machine-readable verification manifest be mandatory for every compiler release? | Enables auditability and traceability |
+| TTH-019-OQ-004 | Should compiler correctness be specified through an operational semantics, denotational semantics, refinement model, or a combination? | Determines the mathematical foundation |
+| TTH-019-OQ-005 | Should every compiler phase have a formally specified contract? | Determines the scope of formalization |
+| TTH-019-OQ-006 | Should semantic preservation be expressed as observational equivalence, behavioral refinement, or different relations for different compilation stages? | Defines the exact correctness criterion |
+| TTH-019-OQ-007 | Which compiler subsystems must have machine-checked proofs before the first stable release? | Establishes initial verification scope |
+| TTH-019-OQ-008 | Should the compiler maintain a quantitative verification coverage metric? | Enables progress measurement without confusing tests with proofs |
+
+### Formal verification
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-019-OQ-009 | Should the compiler's formal semantic model be implemented in Lean 4? | Determines proof infrastructure |
+| TTH-019-OQ-010 | Should proof artifacts be maintained alongside compiler implementation code? | Affects maintenance and proof correspondence |
+| TTH-019-OQ-011 | Should formal proofs target algorithms, implementation code, or both? | Determines proof scope and engineering cost |
+| TTH-019-OQ-012 | Should the type checker and ownership analyzer be required to have machine-checked soundness proofs? | These components enforce foundational safety properties |
+| TTH-019-OQ-013 | Should the Tether-to-LLVM lowering have a formal semantic-preservation proof? | Determines confidence in the language/backend boundary |
+| TTH-019-OQ-014 | Should solver-generated proof certificates be mandatory for automated theorem discharge? | Determines trust in automated verification |
+| TTH-019-OQ-015 | Should the proof checker be part of a minimal independent trusted computing base? | Affects the trust model |
+| TTH-019-OQ-016 | Should formal verification include a mechanically checked relationship between language specifications and implementation contracts? | Addresses specification-to-code correspondence |
+| TTH-019-OQ-017 | How should proof assumptions involving hardware, LLVM, runtime code, and external libraries be represented? | Prevents hidden or incomplete proof assumptions |
+
+### LLVM and backend validation
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-019-OQ-018 | Should translation validation be performed for every lowering unit, selected transformations, or complete compilation outputs? | Determines validation granularity |
+| TTH-019-OQ-019 | Should selected LLVM optimization passes undergo independent translation validation? | Addresses backend optimization trust |
+| TTH-019-OQ-020 | Should LLVM itself be treated as a trusted dependency, partially verified dependency, or an independently validated component? | Determines backend TCB assumptions |
+| TTH-019-OQ-021 | Should supported LLVM versions be pinned to a qualification matrix? | Controls backend compatibility |
+| TTH-019-OQ-022 | Should machine-code validation include formal instruction-level semantics for supported architectures? | Extends verification beyond LLVM IR |
+| TTH-019-OQ-023 | Should the compiler retain independently checkable LLVM IR validation artifacts for release builds? | Improves auditing and reproducibility |
+| TTH-019-OQ-024 | Should target-specific lowering rules require formal proofs, differential tests, or different evidence classes? | Determines architecture-specific verification effort |
+
+### Testing architecture
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-019-OQ-025 | Which property-based testing framework and source-program generation model should be used? | Determines generator architecture |
+| TTH-019-OQ-026 | Should grammar-aware, typed, and semantics-aware fuzzers all be maintained? | Different generators explore different defect classes |
+| TTH-019-OQ-027 | Should compiler differential testing use a separate reference interpreter for a substantial Tether subset? | Provides an independent execution oracle |
+| TTH-019-OQ-028 | Should differential testing compare multiple compiler versions, multiple lowering paths, or both? | Determines comparison coverage |
+| TTH-019-OQ-029 | Should metamorphic testing transformations be formally justified? | Reduces false positives and invalid test assumptions |
+| TTH-019-OQ-030 | Should fuzzing be continuous, scheduled, release-gated, or a combination? | Determines testing resource allocation |
+| TTH-019-OQ-031 | How should fuzzing coverage be measured across semantic states rather than only code paths? | Improves meaningful coverage measurement |
+| TTH-019-OQ-032 | Should compiler fuzzing include generated LLVM IR and object-file inputs in addition to source programs? | Expands the tested attack surface |
+| TTH-019-OQ-033 | Should every compiler correctness regression have a permanent minimized reproducer? | Determines regression-suite growth and retention |
+
+### Concurrency and memory-model testing
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-019-OQ-034 | Which concurrency model checker should be integrated into the verification toolchain? | Determines concurrent-state exploration capabilities |
+| TTH-019-OQ-035 | Should memory-model litmus suites be sourced from established models, developed specifically for Tether, or both? | Determines test-oracle design |
+| TTH-019-OQ-036 | Should bounded model checking be mandatory for all atomic operations and synchronization primitives? | Establishes concurrency verification coverage |
+| TTH-019-OQ-037 | Should target hardware testing be mandatory for memory-ordering qualification, or may validated simulators qualify selected targets? | Determines hardware-validation requirements |
+| TTH-019-OQ-038 | How should weak-memory outcomes be compared across architectures? | Prevents accidental reliance on stronger host guarantees |
+
+### Diagnostics and reproducibility
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-019-OQ-039 | Which diagnostic properties require stable compatibility guarantees? | Affects IDE and tooling integration |
+| TTH-019-OQ-040 | Should machine-readable diagnostics have a formally versioned schema? | Enables reliable external tooling |
+| TTH-019-OQ-041 | Should compilation outputs be required to be byte-for-byte reproducible or only semantically reproducible? | Determines build verification expectations |
+| TTH-019-OQ-042 | Should deterministic builds be mandatory for every profile or only selected profiles? | Affects compiler and build-system constraints |
+| TTH-019-OQ-043 | Should parallel and serial compilation be required to produce identical artifacts? | Establishes concurrency determinism requirements |
+
+### Security and trust
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-019-OQ-044 | Should compiler implementation memory safety be a release-blocking formal requirement or a layered testing and static-analysis requirement? | Establishes compiler implementation safety standards |
+| TTH-019-OQ-045 | Should the compiler support a separately hardened build configuration for processing untrusted source code? | Addresses compiler attack-surface reduction |
+| TTH-019-OQ-046 | Should compiler dependencies require signed provenance and reproducible source builds? | Addresses supply-chain integrity |
+| TTH-019-OQ-047 | Should compile-time execution, fuzzing, and external tool invocation use a unified sandbox interface? | Determines infrastructure and security boundaries |
+| TTH-019-OQ-048 | Should compiler caches be treated as trusted artifacts, untrusted artifacts, or validated artifacts? | Affects cache integrity and compilation security |
+| TTH-019-OQ-049 | Should release qualification require an explicit TCB inventory with evidence for every trusted component? | Determines audit requirements |
+| TTH-019-OQ-050 | Should formal verification tools themselves undergo independent qualification? | Addresses trust in the verification infrastructure |
+
+### Bootstrapping and release policy
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-019-OQ-051 | Should the initial Tether compiler be implemented in Rust, C++, or another language? | Affects bootstrap trust and implementation architecture |
+| TTH-019-OQ-052 | Should self-hosting be a mandatory compiler milestone? | Determines long-term implementation and maintenance strategy |
+| TTH-019-OQ-053 | Should bootstrap stages be required to converge to identical outputs? | Establishes bootstrap consistency requirements |
+| TTH-019-OQ-054 | Should compiler releases have separate development, qualified, and verified designations? | Prevents different evidence levels from being conflated |
+| TTH-019-OQ-055 | What exact verification gates must block a stable compiler release? | Defines the final release acceptance policy |
+| TTH-019-OQ-056 | Should critical compiler correctness defects trigger retroactive invalidation of affected releases? | Determines release incident handling |
+
+---
+
+## 35. Completion criteria
+
+TTH-019 cannot be considered finalized until:
+
+1. The compiler correctness model is mathematically specified.
+2. The correspondence between language semantics and implementation contracts is established.
+3. Every major compiler phase has explicit invariants.
+4. Frontend correctness requirements are covered.
+5. Type-system and ownership enforcement have defined verification obligations.
+6. Effect and execution-context enforcement are tested.
+7. Compile-time execution and macro expansion are included.
+8. Tether-to-LLVM lowering has a defined validation strategy.
+9. LLVM backend assumptions are documented.
+10. Concurrency and memory-model validation are established.
+11. Property-based, fuzz, differential, and regression testing infrastructures are defined.
+12. Formal verification claims have explicit assumptions and proof boundaries.
+13. Standard-library and runtime integration tests are established.
+14. Supported target configurations have conformance suites.
+15. Compiler reproducibility and determinism requirements are defined.
+16. The bootstrap trust model is established.
+17. Release qualification requirements are enforceable.
+18. The compiler TCB and verification infrastructure have auditable inventories.
+
+---
+
+## 36. Foundational acceptance principle
+
+TTH-019 distinguishes four separate questions:
+
+1. **Does the compiler reject invalid programs?**
+2. **Does the compiler correctly compile valid programs?**
+3. **Does the compiler preserve the safety and semantic guarantees of the language?**
+4. **Can the evidence supporting those claims itself be trusted?**
+
+Passing the first question does not establish the second. Passing the second does not establish the third. And none of them establishes the fourth without a defensible verification architecture.
+
+The compiler must be evaluated as a safety-critical implementation of a formally specified language, not merely as a program that translates source code into machine code.
+
+# TTH-020: Binary Compatibility and ABI Stability
+
+**Specification ID:** TTH-020  
+**Title:** Binary Compatibility and ABI Stability  
+**Status:** Proposed  
+**Dependencies:** TTH-001 through TTH-019  
+**Backend:** LLVM  
+**Primary concerns:** ABI definition, binary compatibility, linking, runtime compatibility, platform interoperability
+
+---
+
+## 1. Purpose
+
+TTH-020 defines the binary interface contract between separately compiled Tether components and between Tether and foreign software.
+
+The specification governs how independently produced binaries exchange:
+
+- Function calls.
+- Arguments and return values.
+- Aggregate values.
+- Pointers and references.
+- Memory ownership.
+- Runtime services.
+- Exceptions and panic-related control flow.
+- Thread-local data.
+- Dynamic-library symbols.
+- Interface metadata.
+- Initialization and termination operations.
+
+It also establishes how binary compatibility is evaluated across changes to:
+
+- Compiler versions.
+- Language versions.
+- Standard-library versions.
+- Runtime versions.
+- Platform ABIs.
+- Target architectures.
+- Build configurations.
+- Library implementations.
+
+The objective is to permit independent compilation, linking, deployment, and updating without requiring all components to be rebuilt together whenever an unrelated implementation detail changes.
+
+### 1.1 Fundamental principle
+
+> A binary interface MUST have explicitly defined representation, calling, ownership, lifetime, and compatibility semantics. Binary compatibility MUST NOT depend on undocumented compiler implementation details.
+
+The compiler must distinguish an interface that is merely linkable from one that is genuinely compatible.
+
+### 1.2 Required properties
+
+Tether must provide mechanisms for:
+
+1. Explicit ABI selection.
+2. Stable binary interfaces.
+3. Target-specific ABI compliance.
+4. Deterministic symbol identity.
+5. Defined aggregate representation.
+6. Defined function-call behavior.
+7. Versioned runtime interfaces.
+8. Binary compatibility validation.
+9. Explicit incompatibility detection.
+10. Safe coexistence of independently compiled components.
+11. Cross-language interoperability.
+12. Auditable ABI metadata.
+
+---
+
+## 2. Scope
+
+This specification governs:
+
+1. ABI terminology and compatibility classifications.
+2. Calling conventions.
+3. Function signatures and binary representation.
+4. Aggregate data layout.
+5. Enumeration and union representation.
+6. Pointer and reference representation.
+7. Function pointers and callbacks.
+8. Generic and specialized function interfaces.
+9. Trait objects, vtables, and dynamic dispatch.
+10. Closures and callable objects.
+11. Symbol naming and resolution.
+12. Symbol visibility and versioning.
+13. Static and dynamic linking.
+14. Object-file compatibility.
+15. Runtime ABI.
+16. Standard-library ABI.
+17. Memory ownership across ABI boundaries.
+18. Panic, unwinding, and termination compatibility.
+19. TLS and thread integration.
+20. Atomic and synchronization compatibility.
+21. FFI compatibility.
+22. ABI evolution and versioning.
+23. Compatibility manifests.
+24. Compiler and linker validation.
+25. Binary compatibility testing.
+26. Cross-target ABI qualification.
+
+This specification does not redefine the C ABI or Rust interoperability rules. Those are defined by TTH-011 and TTH-012.
+
+It establishes how Tether's own binary interfaces relate to those external contracts.
+
+---
+
+## 3. Terminology
+
+The following terms are normative for this specification.
+
+| Term | Definition |
+|---|---|
+| ABI | Application Binary Interface |
+| Binary interface | The binary-level contract through which independently compiled components interact |
+| ABI identity | The identity of a particular ABI contract |
+| ABI version | A version identifying a defined set of ABI rules |
+| ABI surface | The externally observable binary interface of a component |
+| ABI-stable type | A type whose binary representation is guaranteed under a specified ABI contract |
+| ABI-stable function | A function whose binary calling and representation contract is guaranteed |
+| ABI break | A change that invalidates a previously supported binary compatibility guarantee |
+| Binary compatibility | The ability of independently produced binary components to interact according to their declared contracts |
+| Backward compatibility | Compatibility with previously produced consumers or binaries |
+| Forward compatibility | Compatibility with newer consumers or binaries under a defined contract |
+| Link compatibility | Compatibility sufficient for the linker to resolve and combine binary components |
+| Runtime compatibility | Compatibility of the runtime services and behavior expected by binary components |
+| Layout compatibility | Compatibility of type size, alignment, field offsets, and representation |
+| Calling-convention compatibility | Compatibility of argument passing, return values, registers, stack usage, and call-state behavior |
+| Symbol compatibility | Compatibility of symbol names, visibility, and resolution |
+| Compatibility manifest | Machine-readable description of an artifact's relevant binary contracts |
+
+### 3.1 Source compatibility is not binary compatibility
+
+The following properties are distinct:
+
+- Source compatibility.
+- API compatibility.
+- ABI compatibility.
+- Object-file compatibility.
+- Runtime compatibility.
+- Data-format compatibility.
+
+A source change may preserve the public API while breaking the ABI.
+
+A binary may remain linkable while violating runtime expectations.
+
+A serialized file format may remain compatible even when the in-memory representation changes.
+
+The compiler and build system must not treat these properties as interchangeable.
+
+### 3.2 Binary compatibility is conditional
+
+Binary compatibility is meaningful only relative to a defined environment.
+
+At minimum, the compatibility context may include:
+
+- Target architecture.
+- Operating-system ABI.
+- Object format.
+- Calling convention.
+- Data layout.
+- ABI version.
+- Runtime ABI.
+- Required target features.
+- Linkage model.
+- Relevant compiler and library interface versions.
+
+Two binaries are not ABI-compatible merely because both target the same processor architecture.
+
+---
+
+## 4. ABI architecture
+
+### 4.1 ABI layers
+
+Tether distinguishes multiple ABI layers.
+
+| Layer | Responsibility |
+|---|---|
+| Language ABI | Binary conventions for Tether language constructs |
+| Platform ABI | Operating-system and target-platform calling and binary conventions |
+| Foreign ABI | Interoperation with another language or runtime |
+| Runtime ABI | Communication with Tether runtime services |
+| Standard-library ABI | Binary interfaces exported by the standard library |
+| Module ABI | Interfaces between separately compiled Tether modules |
+| Dynamic-library ABI | Interfaces exposed through dynamically linked components |
+| Object ABI | Object-file structure, symbols, relocations, and metadata |
+
+Each layer must have an explicit contract.
+
+### 4.2 ABI ownership
+
+Tether defines source-language requirements and the semantics of its ABI declarations.
+
+LLVM performs target-specific ABI lowering and machine-code generation.
+
+The target platform defines its own ABI requirements where applicable.
+
+The compiler must validate that these contracts agree.
+
+Tether MUST NOT invent incompatible platform calling conventions when targeting an established platform ABI unless a separate ABI is explicitly selected.
+
+### 4.3 ABI selection
+
+ABI selection must be explicit at binary boundaries.
+
+Proposed syntax:
+
+```rust
+extern "C" {
+    fn platform_initialize() -> i32;
+}
+
+pub extern "tether" fn process_request(
+    request: &Request
+) -> Result<Response, RequestError> {
+    // ...
+}
+```
+
+The `extern "tether"` spelling is illustrative and not a finalized language commitment.
+
+The compiler must distinguish:
+
+- The default internal calling convention.
+- A stable Tether ABI, if established.
+- Platform ABI conventions.
+- Foreign language ABI conventions.
+- Architecture-specific conventions.
+
+### 4.4 ABI boundaries
+
+An ABI boundary exists whenever independently compiled components exchange values or control.
+
+Examples include:
+
+- Calls between separately compiled modules.
+- Calls between executable and shared library.
+- Calls through function pointers.
+- Calls across C or Rust interfaces.
+- Runtime service calls.
+- Plugin interfaces.
+- Kernel module interfaces.
+- Dynamically loaded components.
+
+The compiler must identify such boundaries and apply the relevant ABI requirements.
+
+---
+
+## 5. ABI identities and compatibility domains
+
+### 5.1 ABI identity
+
+Every stable ABI contract must have an identifiable ABI identity.
+
+A proposed identity model includes:
+
+```text
+ABI Identity
+├── ABI family
+├── ABI version
+├── Target architecture
+├── Platform ABI
+├── Object format
+├── Data layout
+├── Calling convention
+├── Runtime ABI requirements
+├── Required target features
+└── Additional ABI profile attributes
+```
+
+The final encoding is unresolved.
+
+### 5.2 Compatibility domains
+
+An ABI guarantee applies only within its declared compatibility domain.
+
+For example, a binary interface qualified for one 64-bit architecture and operating-system ABI must not automatically be considered compatible with another target.
+
+The compiler and linker must distinguish:
+
+- Architecture compatibility.
+- Platform ABI compatibility.
+- Language ABI compatibility.
+- Runtime compatibility.
+- Required processor-feature compatibility.
+- Object-format compatibility.
+
+### 5.3 ABI declarations
+
+An externally exposed declaration must have a determinable ABI.
+
+The compiler MUST NOT silently derive a public binary contract from undocumented internal implementation details.
+
+### 5.4 Internal versus external ABI
+
+The compiler may use internal calling conventions and representation optimizations for private implementation details.
+
+Those implementation choices must not leak into an externally guaranteed ABI unless explicitly permitted by its contract.
+
+Internal ABI changes must not invalidate a stable external interface.
+
+---
+
+## 6. Calling conventions
+
+The calling convention defines how a function call is represented and executed at the binary level.
+
+### 6.1 Required properties
+
+Every supported calling convention must define:
+
+- Argument classification.
+- Argument ordering.
+- Register assignment.
+- Stack argument placement.
+- Stack alignment.
+- Return-value representation.
+- Caller-saved registers.
+- Callee-saved registers.
+- Register preservation.
+- Function entry requirements.
+- Function exit requirements.
+- Variadic argument handling.
+- Hidden arguments.
+- Aggregate argument handling.
+- Aggregate return handling.
+- Required processor state.
+- Red-zone or equivalent stack rules, where applicable.
+- Unwind and exception integration, where applicable.
+
+### 6.2 Platform conventions
+
+Tether must support the conventions required by its officially supported targets.
+
+Examples of platform ABI families include:
+
+- System V AMD64 ABI.
+- Microsoft x64 ABI.
+- AArch64 Procedure Call Standard.
+- Target-specific embedded ABIs.
+
+The compiler must use the selected target's correct ABI lowering.
+
+### 6.3 Function signatures
+
+A binary function signature must account for more than source-level parameter types.
+
+Its ABI representation must include all relevant details:
+
+- Parameter count and order.
+- Parameter binary representation.
+- Passing mode.
+- Return representation.
+- Calling convention.
+- Variadic status.
+- Required hidden parameters.
+- Relevant ABI attributes.
+- Any required ownership or lifetime contract.
+
+### 6.4 Hidden parameters
+
+Compiler-generated parameters must be part of the internal ABI model.
+
+Potential examples include:
+
+- Structure return pointers.
+- Closure environments.
+- Generic metadata.
+- Dynamic-dispatch metadata.
+- Exception or unwind state.
+- Runtime context.
+- Hidden alignment information.
+
+The compiler must not allow undocumented hidden parameters to cross a stable ABI boundary.
+
+### 6.5 Function-pointer compatibility
+
+A function pointer must include its ABI identity.
+
+Function pointers using different calling conventions MUST NOT be treated as interchangeable merely because their source-level parameter and return types appear equivalent.
+
+Conversions must require an explicitly permitted and validated conversion mechanism.
+
+### 6.6 Variadic functions
+
+Variadic function calls must follow the ABI rules of the selected convention.
+
+Default argument promotions, register classification, and argument retrieval behavior must be specified.
+
+Variadic support must be validated independently for every supported platform ABI.
+
+The Tether language rules for defining and calling variadic functions remain subject to TTH-011 and the relevant ABI contracts.
+
+### 6.7 Calling-convention changes
+
+Any change affecting an externally observable calling convention is an ABI break unless the relevant ABI contract explicitly defines it as compatible.
+
+---
+
+## 7. Type representation and data layout
+
+Data layout is one of the most important sources of binary incompatibility.
+
+### 7.1 Required layout properties
+
+A stable type representation must specify:
+
+- Size.
+- Alignment.
+- Field ordering.
+- Field offsets.
+- Padding rules.
+- Discriminant representation.
+- Valid value representations.
+- Array stride.
+- Aggregate representation.
+- Relevant ABI classification rules.
+
+The compiler must not expose a type as ABI-stable without a defined layout contract.
+
+### 7.2 Representation attributes
+
+Tether uses Rust-style attributes.
+
+Illustrative example:
+
+```rust
+#[repr(C)]
+pub struct DeviceDescriptor {
+    pub id: u32,
+    pub flags: u32,
+    pub address: u64,
+}
+```
+
+The `repr(C)` attribute requests the relevant C-compatible representation under the selected target ABI.
+
+Other candidate representation attributes include:
+
+```rust
+#[repr(transparent)]
+#[repr(packed)]
+#[repr(align(64))]
+```
+
+Their exact semantics remain governed by the representation specification and TTH-011 where C interoperability is involved.
+
+### 7.3 Stable and unstable layouts
+
+A type without an explicit stable representation must not automatically receive an ABI stability guarantee.
+
+The compiler may use implementation-defined layouts for internal types.
+
+Such layouts must remain outside the guaranteed ABI surface unless explicitly stabilized.
+
+### 7.4 Field evolution
+
+Adding, removing, reordering, or changing fields may alter:
+
+- Structure size.
+- Alignment.
+- Field offsets.
+- Aggregate passing classification.
+- Initialization requirements.
+- Valid representation.
+
+These changes must be evaluated against the type's declared compatibility contract.
+
+### 7.5 Padding
+
+Padding bytes must not be assumed to contain stable values.
+
+The language and ABI must define which operations can observe padding.
+
+The compiler MUST NOT expose unspecified padding contents as a stable interface guarantee.
+
+Padding must not accidentally become part of a serialization or security-sensitive comparison contract.
+
+### 7.6 Zero-sized types
+
+Zero-sized types require explicit ABI treatment.
+
+The compiler must define:
+
+- Whether they occupy storage at an ABI boundary.
+- Whether they affect argument passing.
+- Whether they affect alignment.
+- Whether their addresses may be observed.
+- How they interact with foreign types.
+- How empty aggregates are represented.
+
+### 7.7 Alignment
+
+The ABI contract must define required alignment for every stable type.
+
+Target-specific alignment changes must be detected as potential ABI breaks.
+
+An alignment attribute does not imply a stable cache-line size or any hardware property not guaranteed by the target platform.
+
+---
+
+## 8. Enumerations, unions, and discriminants
+
+### 8.1 Enumeration representation
+
+Externally exposed enums must use an explicitly defined representation.
+
+The compiler must distinguish:
+
+- Language-level enum semantics.
+- ABI discriminant representation.
+- Valid discriminant values.
+- Invalid or unknown discriminants.
+- Payload layout.
+- Niche optimization.
+
+### 8.2 Niche optimization
+
+The compiler may use representation optimizations for internal types where the language permits them.
+
+Such optimizations MUST NOT silently alter an ABI-stable type's declared representation.
+
+Niche-based layouts require explicit ABI guarantees before they may be relied on externally.
+
+### 8.3 Enum evolution
+
+Adding a new variant may invalidate exhaustive assumptions in separately compiled consumers.
+
+A stable ABI must define whether unknown discriminants can occur and how they are handled.
+
+The compiler must distinguish ABI compatibility from source-level exhaustiveness.
+
+### 8.4 Unions
+
+Union layout must be explicitly specified.
+
+The ABI contract must define:
+
+- Size.
+- Alignment.
+- Member offsets.
+- Active-member validity requirements.
+- Foreign representation.
+- Required unsafe operations.
+
+Union layout changes must be evaluated for compatibility.
+
+---
+
+## 9. Pointers, references, and ownership across binary boundaries
+
+### 9.1 Pointer representation
+
+Pointer representation is target-dependent.
+
+ABI contracts must account for:
+
+- Pointer width.
+- Pointer alignment.
+- Address space.
+- Representation constraints.
+- Function-pointer representation.
+- Capability-pointer architectures, where applicable.
+- Target-specific pointer metadata.
+
+### 9.2 References
+
+A Tether reference carries language-level validity requirements beyond its binary representation.
+
+An ABI boundary must not assume that a raw pointer and a valid Tether reference are semantically interchangeable.
+
+Reference validity must be established before values enter safe Tether code.
+
+### 9.3 Ownership
+
+Binary interfaces must specify who owns transferred values.
+
+Potential ownership contracts include:
+
+- Borrowed for the duration of the call.
+- Borrowed for a declared lifetime.
+- Ownership transferred to the callee.
+- Ownership transferred to the caller.
+- Shared ownership.
+- Externally managed ownership.
+- Ownership transferred through a handle.
+
+The binary interface must identify how the recipient releases or relinquishes the resource.
+
+### 9.4 Allocation boundaries
+
+Memory allocated by one component MUST NOT be deallocated by another component unless the ABI contract explicitly permits it.
+
+The contract must identify:
+
+- Allocator identity.
+- Allocation layout.
+- Deallocation operation.
+- Ownership transfer.
+- Destruction requirements.
+- Runtime dependencies.
+
+### 9.5 Destruction and callbacks
+
+Destruction behavior must be specified when values cross ABI boundaries.
+
+A foreign component must not invoke a Tether destructor through an incompatible calling convention.
+
+Callbacks must specify lifetime, registration, deregistration, concurrency, and reentrancy behavior.
+
+### 9.6 Provenance
+
+Pointer provenance requirements from TTH-005 remain applicable across ABI boundaries.
+
+Passing a raw address does not grant authority to access the referenced memory.
+
+The receiver must establish the required validity and permission guarantees.
+
+---
+
+## 10. Function types, closures, and dynamic dispatch
+
+### 10.1 Function types
+
+A function type exposed through an ABI must have a defined binary signature and calling convention.
+
+Function-pointer equality, identity, and conversion behavior must be documented where observable.
+
+### 10.2 Closures
+
+Closures may contain captured state.
+
+Their internal representation must not be assumed stable unless explicitly specified.
+
+A closure exposed across a stable ABI boundary requires a defined representation for:
+
+- Callable entry point.
+- Captured environment.
+- Environment ownership.
+- Environment lifetime.
+- Destruction.
+- Calling convention.
+
+### 10.3 Trait objects and dynamic dispatch
+
+Dynamic dispatch commonly involves metadata and an indirect call structure.
+
+Any externally stable dynamic-dispatch representation must define:
+
+- Data pointer representation.
+- Metadata pointer representation.
+- Vtable layout.
+- Method ordering.
+- Method calling conventions.
+- Destruction entry points.
+- Type identity.
+- Interface evolution behavior.
+
+An internal vtable layout MUST NOT automatically become an external ABI guarantee.
+
+### 10.4 Interface evolution
+
+Adding, removing, or reordering dynamically dispatched methods may change a vtable layout.
+
+A stable dynamic-dispatch interface needs an explicit evolution mechanism.
+
+Potential mechanisms include:
+
+- Versioned vtables.
+- Reserved entries.
+- Capability tables.
+- Explicit interface version negotiation.
+- Opaque handles with exported function tables.
+
+The final model is unresolved.
+
+### 10.5 Async and future types
+
+Async functions and futures may depend on compiler-generated state machines.
+
+Their internal layout and polling conventions must not be assumed stable.
+
+Exposing an async state-machine representation through a stable ABI requires an explicit contract covering:
+
+- State representation.
+- Polling convention.
+- Waker representation.
+- Cancellation.
+- Destruction.
+- Pinning.
+- Allocation.
+- Runtime requirements.
+
+An ABI-stable asynchronous interface may instead use an explicitly designed opaque-handle or callback interface.
+
+---
+
+## 11. Generic functions and specialization
+
+### 11.1 Generic interfaces
+
+Generic source-level functions may be monomorphized or implemented through other compilation strategies.
+
+The resulting binary representation must be defined before generic functions can receive stable ABI guarantees.
+
+### 11.2 Monomorphization
+
+If monomorphization is used, the compiler must account for:
+
+- Generic argument identity.
+- Symbol identity.
+- Duplicate instantiation.
+- Instantiation ownership.
+- Cross-module specialization.
+- Code-generation consistency.
+- Version compatibility.
+
+### 11.3 Specialization
+
+Specialization can change which implementation is selected for a type.
+
+Externally visible specialization behavior must have stable selection semantics if it participates in a stable ABI.
+
+### 11.4 Generic ABI restrictions
+
+Generic functions must not automatically be treated as ABI-stable.
+
+A stable generic ABI must define how type-specific information and instantiated function identities are represented.
+
+### 11.5 Type metadata
+
+If generic runtime metadata is required, its representation must be specified.
+
+The compiler must not expose undocumented internal type descriptors as stable binary interfaces.
+
+---
+
+## 12. Symbol naming and resolution
+
+### 12.1 Symbol identity
+
+Every exported binary symbol must have a defined identity.
+
+The symbol identity mechanism must account for:
+
+- Symbol name.
+- ABI identity.
+- Namespace or module qualification.
+- Function or data category.
+- Relevant linkage attributes.
+- Symbol version, where supported.
+
+### 12.2 Name mangling
+
+Tether may use name mangling for language-native symbols.
+
+The mangling scheme must define:
+
+- Type encoding.
+- Generic arguments.
+- Namespace identity.
+- Overload identity, if applicable.
+- Calling convention identity.
+- ABI version information, where required.
+
+Mangling changes can break binary compatibility.
+
+The compiler must not silently change the mangling scheme for symbols declared ABI-stable.
+
+### 12.3 External symbol names
+
+Explicit symbol names must be supported for foreign interoperability and controlled binary interfaces.
+
+Illustrative syntax:
+
+```rust
+#[export_name = "tether_device_initialize"]
+pub extern "C" fn initialize_device() -> i32 {
+    0
+}
+```
+
+The exact attribute grammar remains governed by the language's attribute specification.
+
+### 12.4 Symbol visibility
+
+The ABI contract must distinguish:
+
+- Publicly exported symbols.
+- Hidden symbols.
+- Internal symbols.
+- Weak symbols, where supported.
+- Runtime symbols.
+- Platform-reserved symbols.
+
+Visibility changes may alter link behavior and compatibility.
+
+### 12.5 Symbol collisions
+
+The compiler and linker must detect conflicting externally visible symbols according to the selected object format and linkage rules.
+
+Symbol resolution must be deterministic under the declared linking model.
+
+### 12.6 Symbol versioning
+
+Platforms that support symbol versioning may expose multiple compatible versions of a binary interface.
+
+Tether may integrate with those mechanisms.
+
+The language and linker must distinguish symbol versions from source package versions.
+
+---
+
+## 13. Object-file compatibility
+
+### 13.1 Object formats
+
+Tether must support the object formats required by its official targets.
+
+Examples include:
+
+- ELF.
+- PE/COFF.
+- Mach-O.
+- Target-specific embedded object formats.
+
+LLVM performs target-specific object emission.
+
+Tether's compiler and linker integration must validate the selected format and relevant metadata.
+
+### 13.2 Object-file requirements
+
+Object files must contain or be associated with sufficient information to validate:
+
+- Target architecture.
+- Object format.
+- ABI identity.
+- Required target features.
+- Calling-convention assumptions.
+- Relocation requirements.
+- Linkage model.
+- Runtime dependencies.
+- Relevant language ABI metadata.
+
+### 13.3 Relocations
+
+The toolchain must correctly handle:
+
+- Absolute relocations.
+- Relative relocations.
+- Symbol relocations.
+- TLS relocations.
+- Architecture-specific relocations.
+- Dynamic relocations.
+- Runtime relocation requirements.
+
+Unsupported or incompatible relocations must be rejected.
+
+### 13.4 Link-time validation
+
+The linker or compiler-controlled linking process must validate compatibility between input objects.
+
+It must detect incompatible target configurations and ABI declarations wherever sufficient metadata is available.
+
+A successful symbol lookup alone is not proof of ABI compatibility.
+
+### 13.5 Link-time optimization
+
+LTO may merge compilation units and alter internal representation.
+
+LTO MUST NOT invalidate externally guaranteed ABI contracts.
+
+The compiler must preserve externally visible symbol, layout, and calling-convention requirements.
+
+---
+
+## 14. Static and dynamic linking
+
+### 14.1 Static linking
+
+Static linking combines object code into an executable or another static binary artifact.
+
+The toolchain must validate:
+
+- Target compatibility.
+- ABI compatibility.
+- Symbol resolution.
+- Relocation validity.
+- Runtime compatibility.
+- Duplicate definitions.
+- Required runtime services.
+
+### 14.2 Dynamic linking
+
+Dynamic linking requires a defined contract between the executable and the loaded library.
+
+The contract includes:
+
+- Exported symbols.
+- Imported symbols.
+- Symbol versions.
+- Data representations.
+- Calling conventions.
+- Runtime dependencies.
+- Initialization requirements.
+- Shutdown requirements.
+- Thread safety.
+- Compatibility guarantees.
+
+### 14.3 Library compatibility metadata
+
+Dynamic libraries SHOULD expose a machine-readable ABI description.
+
+The loader or build tooling may use this description to reject incompatible libraries before normal execution.
+
+### 14.4 Library initialization
+
+Dynamic-library initialization must have defined ordering.
+
+Initialization routines must not assume that unrelated runtime services are ready unless the dependency is explicitly guaranteed.
+
+### 14.5 Library unloading
+
+Unloading a library can invalidate function pointers, code addresses, static data references, and runtime-owned resources.
+
+The ABI contract must define unload safety and outstanding-reference requirements.
+
+A library MUST NOT be unloaded while valid execution or resource references still depend on its contents.
+
+### 14.6 Hot replacement
+
+Hot replacement is distinct from ordinary dynamic linking.
+
+If supported, it requires explicit contracts for:
+
+- State migration.
+- Code replacement.
+- Outstanding calls.
+- Function-pointer validity.
+- Object layout compatibility.
+- Thread coordination.
+- Runtime state.
+- Failure recovery.
+
+No hot-replacement guarantee is implied merely by supporting dynamic libraries.
+
+---
+
+## 15. Runtime ABI
+
+The runtime ABI defines how compiled application code communicates with Tether runtime services.
+
+### 15.1 Runtime interfaces
+
+Potential runtime interfaces include:
+
+- Program startup.
+- Program termination.
+- Panic handling.
+- Allocation.
+- Deallocation.
+- Thread registration.
+- TLS access.
+- Task execution.
+- Synchronization.
+- Unwinding, if supported.
+- Runtime initialization.
+- Runtime shutdown.
+- Platform service access.
+
+### 15.2 Explicit runtime requirements
+
+Every binary that requires runtime services must identify those requirements.
+
+The compiler and linker must not silently substitute incompatible runtime providers.
+
+### 15.3 Runtime versioning
+
+Runtime interfaces must have a defined compatibility policy.
+
+Changes to runtime data structures, entry points, calling conventions, or lifecycle semantics must be evaluated against that policy.
+
+### 15.4 Runtime provider compatibility
+
+A runtime provider must declare:
+
+- Supported ABI identities.
+- Runtime interface versions.
+- Supported target profiles.
+- Required compiler capabilities.
+- Required platform services.
+- Relevant panic and unwind policy.
+- Allocation and synchronization contracts.
+
+### 15.5 Runtime service tables
+
+A service-table architecture may be used for selected runtime interfaces.
+
+If used, the table's structure and evolution rules must be explicitly defined.
+
+The compiler must not assume that an implementation-specific runtime table layout is stable unless declared as such.
+
+---
+
+## 16. Standard-library ABI
+
+### 16.1 Library interfaces
+
+Standard-library ABI stability must be evaluated independently from source-level standard-library compatibility.
+
+A source-compatible standard-library update may still alter binary representations.
+
+### 16.2 ABI exposure
+
+Public types and functions are not automatically ABI-stable.
+
+The standard library must identify which interfaces carry binary compatibility guarantees.
+
+### 16.3 Internal representation changes
+
+A standard-library type may have a stable API while retaining an unstable internal representation.
+
+Consumers must not access or depend on representation details that are outside the guaranteed ABI.
+
+### 16.4 Opaque types
+
+Opaque types may provide a stable ABI boundary without exposing internal structure.
+
+Their external contract should define:
+
+- Handle representation.
+- Validity.
+- Ownership.
+- Lifetime.
+- Destruction.
+- Associated functions.
+- Versioning behavior.
+
+### 16.5 Collection and string ABI
+
+Types such as vectors, strings, hash maps, and other complex collections must not automatically expose their internal layout as a stable binary contract.
+
+A stable collection ABI must define all relevant layout, allocator, ownership, and evolution guarantees.
+
+### 16.6 Standard-library version compatibility
+
+The build system must be able to identify the standard-library ABI required by a binary.
+
+The compatibility policy must distinguish:
+
+- Source-level library version.
+- Binary ABI version.
+- Runtime ABI version.
+- Implementation revision.
+
+---
+
+## 17. Panic, unwinding, and termination ABI
+
+### 17.1 Boundary behavior
+
+Panic and unwinding behavior must be defined at binary boundaries.
+
+A Tether panic MUST NOT cross a foreign boundary that does not explicitly support the relevant unwind ABI.
+
+### 17.2 Unwind representation
+
+If unwinding is supported, its ABI must define:
+
+- Unwind metadata.
+- Personality routines.
+- Cleanup landing behavior.
+- Register and stack-state requirements.
+- Exception payload representation.
+- Foreign exception compatibility.
+- Runtime dependencies.
+
+### 17.3 Panic strategy compatibility
+
+Binaries compiled under different panic strategies may not be interchangeable.
+
+The ABI compatibility model must account for the selected panic and termination behavior.
+
+### 17.4 Error handling
+
+Recoverable errors represented through return values are distinct from unwinding.
+
+An error-return convention must have a defined representation if exposed through a stable ABI.
+
+### 17.5 Double panic and abort
+
+The runtime ABI must remain compatible with the selected TTH-009 failure policy.
+
+A component must not assume that an aborting runtime supports unwinding or cleanup.
+
+---
+
+## 18. Thread-local storage and execution-context ABI
+
+### 18.1 TLS representation
+
+TLS access and initialization must follow the selected target ABI.
+
+The ABI contract must account for:
+
+- TLS model.
+- TLS symbol representation.
+- Initialization.
+- Destruction.
+- Thread creation.
+- Thread exit.
+- Dynamic-library integration.
+
+### 18.2 Foreign threads
+
+A foreign-created thread must satisfy the Tether runtime registration and initialization contract before using services that depend on Tether thread state.
+
+### 18.3 Task-local state
+
+Task-local storage is distinct from OS-thread-local storage.
+
+Its representation must not be confused with TLS.
+
+### 18.4 Per-CPU storage
+
+Per-CPU storage must follow TTH-008.
+
+Per-CPU identifiers and addressing mechanisms may be target- or runtime-specific.
+
+They must not become portable ABI guarantees without explicit specification.
+
+---
+
+## 19. Atomic and synchronization ABI
+
+### 19.1 Atomic representation
+
+Atomic types exposed through a binary boundary must have explicitly specified representation, size, and alignment.
+
+Their memory-ordering semantics remain governed by TTH-008.
+
+### 19.2 Cross-language atomics
+
+Two languages may represent atomic objects similarly while assigning different memory-model semantics.
+
+Binary layout compatibility alone does not establish synchronization compatibility.
+
+Mixed-language atomic access must satisfy both representation and semantic requirements.
+
+### 19.3 Synchronization objects
+
+A mutex, lock, condition variable, or semaphore may contain runtime-specific state.
+
+Such types must not be exposed across stable ABI boundaries unless their representation and lifecycle are explicitly defined.
+
+Opaque handles may be used to avoid exposing implementation layout.
+
+### 19.4 Lock ownership
+
+Synchronization ABI contracts must define ownership of synchronization objects and their lifetime.
+
+Destroying or unloading a synchronization provider while operations remain active must be prohibited unless explicitly supported.
+
+---
+
+## 20. FFI and cross-language ABI compatibility
+
+### 20.1 C interoperability
+
+C ABI behavior must follow TTH-011.
+
+TTH-020 adds compatibility tracking and ABI validation for exported and imported C interfaces.
+
+### 20.2 Rust interoperability
+
+Rust interoperability must follow TTH-012.
+
+Tether MUST NOT assume that Rust's native ABI is stable across compiler releases without a separately defined agreement.
+
+### 20.3 Other languages
+
+Additional language ABIs may be supported through explicit ABI specifications.
+
+Each integration must define:
+
+- Type mapping.
+- Layout.
+- Calling convention.
+- Ownership.
+- Lifetime.
+- Error handling.
+- Panic or exception behavior.
+- Runtime integration.
+- Symbol behavior.
+
+### 20.4 ABI adapters
+
+Adapters may translate between ABI representations.
+
+An adapter must explicitly account for conversion, ownership, allocation, and failure behavior.
+
+The existence of an adapter does not make the underlying ABIs identical.
+
+### 20.5 Foreign ABI validation
+
+The compiler should support ABI tests against reference implementations for each supported external ABI.
+
+A declaration that merely compiles is not proof of foreign ABI compatibility.
+
+---
+
+## 21. ABI evolution and compatibility policy
+
+### 21.1 Explicit compatibility guarantees
+
+A binary interface must declare whether it is:
+
+- Internal.
+- Experimental.
+- Unstable.
+- Versioned.
+- Stable.
+- Platform-specific.
+- Deprecated.
+- Removed.
+
+The compiler and library tooling must distinguish these states.
+
+### 21.2 ABI break classification
+
+Potential ABI-breaking changes include:
+
+- Changing calling convention.
+- Changing parameter representation.
+- Changing return representation.
+- Reordering fields.
+- Changing field types.
+- Changing size or alignment.
+- Changing enum discriminants.
+- Changing vtable layout.
+- Changing symbol names.
+- Changing symbol visibility.
+- Changing panic or unwind behavior.
+- Changing TLS representation.
+- Changing runtime service contracts.
+- Changing ownership or destruction obligations.
+- Changing function-pointer representation.
+- Changing required target features.
+
+The final compatibility policy must classify each change according to the relevant ABI contract.
+
+### 21.3 Versioning
+
+ABI versioning must be distinct from:
+
+- Source language version.
+- Package version.
+- Compiler implementation version.
+- Standard-library version.
+- Runtime implementation revision.
+
+One version number must not be assumed to describe all compatibility domains.
+
+### 21.4 Compatibility direction
+
+The system must distinguish:
+
+- New consumer with old provider.
+- Old consumer with new provider.
+- Old provider with new consumer.
+- New provider with old consumer.
+
+A compatibility declaration must state which directions it guarantees.
+
+### 21.5 Deprecation and removal
+
+An ABI-stable interface must have a defined deprecation and removal process.
+
+Deprecation does not immediately remove a compatibility guarantee.
+
+A removal that invalidates supported binaries must follow the selected ABI-breaking-change policy.
+
+### 21.6 Parallel ABI versions
+
+The system may permit multiple versions of the same logical interface to coexist.
+
+Potential mechanisms include:
+
+- Versioned symbols.
+- Separate exported entry points.
+- Interface tables.
+- Opaque handles.
+- Adapter libraries.
+- Parallel runtime providers.
+
+The final strategy remains open.
+
+---
+
+## 22. ABI compatibility manifests
+
+### 22.1 Purpose
+
+The compiler should produce machine-readable metadata describing the binary contracts of each object, library, executable, or interface package.
+
+The manifest must be suitable for automated inspection by:
+
+- Compiler.
+- Linker.
+- Package manager.
+- Runtime loader.
+- ABI comparison tools.
+- Verification infrastructure.
+- Release tooling.
+
+### 22.2 Proposed manifest contents
+
+A manifest may include:
+
+| Field | Description |
+|---|---|
+| Artifact identity | Unique artifact identifier |
+| ABI family | Language or foreign ABI family |
+| ABI version | Declared ABI version |
+| Target triple | Target architecture and platform |
+| Object format | ELF, PE/COFF, Mach-O, or other |
+| Data layout | Target data-layout identity |
+| Calling conventions | Required calling conventions |
+| Exported symbols | Public binary symbols |
+| Imported symbols | Required external symbols |
+| Type layouts | Exposed stable type representations |
+| Function signatures | Binary signatures of exported functions |
+| Runtime requirements | Required runtime services and versions |
+| Panic policy | Relevant panic/unwind assumptions |
+| TLS requirements | Required TLS model and behavior |
+| Target features | Required processor and platform features |
+| Dependencies | ABI dependencies on other artifacts |
+| Compatibility declaration | Declared compatibility guarantees |
+| Compiler metadata | Relevant compiler and frontend versions |
+
+### 22.3 Manifest integrity
+
+Manifest data must be associated with the artifact it describes.
+
+The toolchain must detect stale, mismatched, or altered manifests.
+
+The mechanism used to bind manifests to binaries remains open.
+
+### 22.4 Manifest validation
+
+The compiler and linker must reject manifests that contradict the actual artifact metadata where the contradiction is detectable.
+
+A manifest is a declaration of a contract, not proof that the implementation honors it.
+
+Verification evidence remains governed by TTH-019.
+
+---
+
+## 23. ABI comparison and validation tools
+
+The toolchain should provide ABI comparison functionality.
+
+### 23.1 Comparison inputs
+
+The comparison system may accept:
+
+- Previous library artifact.
+- New library artifact.
+- ABI manifests.
+- Target configuration.
+- Compatibility policy.
+- Relevant type-layout metadata.
+
+### 23.2 Comparison properties
+
+The tool should identify changes to:
+
+- Exported symbols.
+- Symbol versions.
+- Function signatures.
+- Calling conventions.
+- Type size.
+- Alignment.
+- Field offsets.
+- Enum discriminants.
+- Function-pointer representations.
+- Vtable layout.
+- Runtime dependencies.
+- Target feature requirements.
+- Panic and unwind contracts.
+
+### 23.3 Compatibility reports
+
+Reports should distinguish:
+
+- Confirmed compatible changes.
+- Potentially breaking changes.
+- Confirmed breaking changes.
+- Unverifiable changes.
+- Changes outside the declared ABI surface.
+
+The tool must not claim complete compatibility when it cannot inspect a relevant contract.
+
+### 23.4 Source-level versus binary comparison
+
+Source API comparison and binary ABI comparison must be separate analyses.
+
+A source API diff cannot replace binary ABI validation.
+
+A binary symbol diff cannot establish semantic API compatibility.
+
+---
+
+## 24. Kernel, driver, and plugin interfaces
+
+Tether targets systems where binary compatibility may directly affect kernel modules, drivers, firmware components, and plugins.
+
+### 24.1 Kernel modules
+
+Kernel module interfaces require explicit compatibility contracts.
+
+A kernel module must identify:
+
+- Kernel ABI version.
+- Target architecture.
+- Required kernel interfaces.
+- Runtime requirements.
+- Structure layouts.
+- Calling conventions.
+- Required hardware and processor features.
+
+A module must not be loaded merely because its symbols resolve.
+
+### 24.2 Device drivers
+
+Driver interfaces must account for:
+
+- Hardware register representations.
+- DMA structures.
+- Interrupt entry points.
+- Callback conventions.
+- Memory ownership.
+- Device-facing data structures.
+- Cache-coherency requirements.
+
+These requirements also depend on TTH-005 and TTH-008.
+
+### 24.3 Plugins
+
+Plugin interfaces should favor explicitly versioned interfaces and opaque state where long-term binary compatibility is required.
+
+A plugin must declare its ABI requirements and supported host ABI versions.
+
+### 24.4 Interface negotiation
+
+A plugin or module may expose an initialization function through which the host and component negotiate supported interface versions.
+
+The negotiation contract must itself have a stable ABI.
+
+### 24.5 Security
+
+ABI compatibility does not establish trustworthiness.
+
+The loader must separately enforce code-signing, authorization, isolation, and safety requirements established by the platform and runtime architecture.
+
+---
+
+## 25. Data formats versus in-memory ABIs
+
+Binary compatibility must distinguish in-memory representation from persistent or transmitted data formats.
+
+### 25.1 Persistent data
+
+An in-memory structure must not automatically be treated as a stable file format.
+
+A stable persistent format requires explicit rules for:
+
+- Field encoding.
+- Endianness.
+- Versioning.
+- Optional fields.
+- Unknown fields.
+- Invalid values.
+- Alignment.
+- Lengths.
+- Integrity.
+- Evolution.
+
+### 25.2 Network protocols
+
+A Tether ABI does not automatically define a network protocol.
+
+Network interfaces require explicit serialization and protocol contracts.
+
+### 25.3 Serialization
+
+Serialization APIs should define an external representation independent of private in-memory layout unless a format explicitly guarantees layout equivalence.
+
+### 25.4 Hardware formats
+
+Device descriptors and DMA structures may intentionally use fixed in-memory layouts.
+
+Their ABI guarantees must specify the hardware-visible representation and required ordering or cache operations.
+
+---
+
+## 26. Target architecture and processor feature compatibility
+
+### 26.1 Target identity
+
+ABI compatibility must include the target environment.
+
+At minimum, relevant target identity includes:
+
+- Architecture.
+- Pointer representation.
+- Data model.
+- Operating-system ABI.
+- Object format.
+- Calling convention.
+- Required platform features.
+
+### 26.2 Target features
+
+An artifact may require processor features beyond the base architecture.
+
+The manifest must identify required features that affect whether the binary can execute correctly.
+
+A linker must not assume that two binaries are compatible merely because they share a target triple.
+
+### 26.3 Optional features
+
+Where optional processor features affect ABI-visible behavior, the compatibility contract must define the relevant requirements.
+
+### 26.4 Data-model differences
+
+The compiler must account for target data models, including differences in:
+
+- Integer widths.
+- Pointer widths.
+- `long` representation.
+- Alignment.
+- Aggregate layout.
+
+Foreign ABI declarations must follow the selected target's data model.
+
+### 26.5 Cross-compilation
+
+The host environment must not be confused with the target ABI.
+
+ABI calculation during cross-compilation must use target properties.
+
+---
+
+## 27. Toolchain integration
+
+### 27.1 Compiler responsibilities
+
+The Tether compiler must:
+
+- Resolve ABI declarations.
+- Validate ABI-compatible types.
+- Generate appropriate LLVM IR.
+- Select valid calling conventions.
+- Preserve stable symbol identities.
+- Emit compatibility metadata.
+- Detect known ABI violations.
+- Identify required runtime interfaces.
+
+### 27.2 LLVM responsibilities
+
+LLVM is responsible for target-specific backend lowering and code generation.
+
+The compiler must use the correct target ABI information when constructing IR.
+
+LLVM backend changes must be included in the TTH-019 verification and qualification process.
+
+### 27.3 Linker responsibilities
+
+The linker or linking driver must validate:
+
+- Target compatibility.
+- Object-format compatibility.
+- ABI identity.
+- Required symbols.
+- Symbol versions.
+- Relocation compatibility.
+- Runtime dependencies.
+- Relevant ABI metadata.
+
+### 27.4 Loader responsibilities
+
+A dynamic loader must verify relevant library and executable compatibility requirements before normal execution.
+
+The precise division between platform loader and Tether-specific loader support is unresolved.
+
+### 27.5 Build-system responsibilities
+
+The build system must track ABI dependencies separately from ordinary source dependencies.
+
+An ABI change must invalidate affected binary artifacts.
+
+Incremental compilation must not reuse an artifact whose required ABI contract has changed.
+
+---
+
+## 28. ABI verification and testing
+
+Binary compatibility requirements must be tested against TTH-019.
+
+### 28.1 Layout testing
+
+Every supported stable type layout must be checked against its declared contract.
+
+Tests must compare:
+
+- Size.
+- Alignment.
+- Field offsets.
+- Array stride.
+- Aggregate passing.
+- Discriminant representation.
+- Union layout.
+
+### 28.2 Calling-convention testing
+
+Tests must verify:
+
+- Argument registers.
+- Stack placement.
+- Stack alignment.
+- Return-value handling.
+- Register preservation.
+- Hidden arguments.
+- Variadic behavior.
+- Function-pointer invocation.
+
+### 28.3 Version compatibility testing
+
+The test system must compile a provider with one supported toolchain version and a consumer with another supported version.
+
+It must exercise the actual binary interface.
+
+### 28.4 Foreign differential testing
+
+Foreign ABI tests must compare Tether output with reference implementations using the target platform's relevant compilers and ABI behavior.
+
+### 28.5 Dynamic-link testing
+
+Tests must cover:
+
+- Symbol resolution.
+- Versioned symbols.
+- Missing symbols.
+- Duplicate symbols.
+- Incompatible libraries.
+- Library initialization.
+- Library unloading.
+- Runtime dependency validation.
+
+### 28.6 ABI regression testing
+
+Every established ABI guarantee must have regression coverage.
+
+A change that modifies an ABI-stable representation must be detected before release.
+
+### 28.7 Formal verification
+
+ABI specifications should be represented as machine-checkable constraints where practical.
+
+ABI comparison results must distinguish mechanically established compatibility from heuristic or incomplete analysis.
+
+---
+
+## 29. Required invariants
+
+| ID | Invariant |
+|---|---|
+| TTH-020-INV-001 | Every stable binary boundary has an identifiable ABI contract |
+| TTH-020-INV-002 | ABI compatibility is evaluated within an explicitly declared target domain |
+| TTH-020-INV-003 | Source compatibility is not treated as binary compatibility |
+| TTH-020-INV-004 | Link compatibility is not treated as complete runtime compatibility |
+| TTH-020-INV-005 | Externally exposed functions have defined calling conventions |
+| TTH-020-INV-006 | Function-pointer compatibility includes ABI identity |
+| TTH-020-INV-007 | Stable types have defined size and alignment |
+| TTH-020-INV-008 | Stable aggregate types have defined field layout |
+| TTH-020-INV-009 | Padding contents are not treated as stable unless explicitly guaranteed |
+| TTH-020-INV-010 | Zero-sized types have defined ABI behavior when exposed |
+| TTH-020-INV-011 | Externally stable enum representations define discriminant behavior |
+| TTH-020-INV-012 | Internal niche optimizations cannot silently alter stable ABI representations |
+| TTH-020-INV-013 | Function and data pointers preserve their required target-specific representation |
+| TTH-020-INV-014 | ABI boundaries preserve declared ownership and lifetime contracts |
+| TTH-020-INV-015 | Allocation and deallocation boundaries preserve allocator identity requirements |
+| TTH-020-INV-016 | Pointer provenance requirements remain enforceable across ABI boundaries |
+| TTH-020-INV-017 | Stable closure representations define their environment and lifetime contracts |
+| TTH-020-INV-018 | Internal vtable layouts are not implicitly stable external interfaces |
+| TTH-020-INV-019 | Generic interfaces receive ABI guarantees only under an explicit contract |
+| TTH-020-INV-020 | Symbol identity is deterministic under the declared ABI |
+| TTH-020-INV-021 | ABI-stable symbols cannot silently change mangling |
+| TTH-020-INV-022 | Symbol visibility changes are evaluated for compatibility |
+| TTH-020-INV-023 | Object files declare sufficient target and ABI information for validation |
+| TTH-020-INV-024 | Link-time validation detects incompatible ABI metadata where available |
+| TTH-020-INV-025 | Successful symbol resolution is not treated as proof of ABI compatibility |
+| TTH-020-INV-026 | LTO preserves externally guaranteed ABI contracts |
+| TTH-020-INV-027 | Runtime service interfaces have explicit compatibility requirements |
+| TTH-020-INV-028 | Standard-library ABI guarantees are distinguishable from source API guarantees |
+| TTH-020-INV-029 | Panic and unwind behavior is compatible with declared boundary contracts |
+| TTH-020-INV-030 | TLS representation follows the selected target ABI |
+| TTH-020-INV-031 | Atomic representation and memory-model compatibility are independently validated |
+| TTH-020-INV-032 | Foreign ABI declarations follow their governing interoperability specifications |
+| TTH-020-INV-033 | ABI versioning is distinct from source package and compiler versions |
+| TTH-020-INV-034 | ABI-breaking changes are detectable against declared compatibility contracts |
+| TTH-020-INV-035 | Compatibility guarantees identify supported compatibility directions |
+| TTH-020-INV-036 | ABI manifests correspond to the artifacts they describe |
+| TTH-020-INV-037 | ABI comparison does not claim certainty for properties it cannot inspect |
+| TTH-020-INV-038 | Kernel modules and plugins declare their ABI requirements |
+| TTH-020-INV-039 | ABI compatibility does not imply code trustworthiness |
+| TTH-020-INV-040 | Persistent data formats are not implicitly equated with in-memory ABI layouts |
+| TTH-020-INV-041 | Cross-compilation uses target ABI properties rather than host properties |
+| TTH-020-INV-042 | Required processor features are represented in compatibility metadata |
+| TTH-020-INV-043 | Compiler and linker ABI responsibilities are explicitly separated |
+| TTH-020-INV-044 | ABI changes invalidate affected build artifacts |
+| TTH-020-INV-045 | ABI-stable interfaces have regression coverage |
+| TTH-020-INV-046 | ABI guarantees are traceable to a specification and compatibility declaration |
+
+---
+
+## 30. Required test suites
+
+### ABI identity and target compatibility
+
+- TTH-020-TEST-001: ABI identity generation.
+- TTH-020-TEST-002: ABI identity comparison.
+- TTH-020-TEST-003: Target architecture mismatch detection.
+- TTH-020-TEST-004: Object format mismatch detection.
+- TTH-020-TEST-005: Platform ABI mismatch detection.
+- TTH-020-TEST-006: Target data-layout mismatch detection.
+- TTH-020-TEST-007: Required processor-feature mismatch detection.
+- TTH-020-TEST-008: Host/target ABI separation.
+
+### Calling conventions
+
+- TTH-020-TEST-009: Integer argument passing.
+- TTH-020-TEST-010: Floating-point argument passing.
+- TTH-020-TEST-011: Aggregate argument passing.
+- TTH-020-TEST-012: Aggregate return representation.
+- TTH-020-TEST-013: Stack alignment.
+- TTH-020-TEST-014: Caller-saved register preservation.
+- TTH-020-TEST-015: Callee-saved register preservation.
+- TTH-020-TEST-016: Hidden structure-return arguments.
+- TTH-020-TEST-017: Function-pointer ABI compatibility.
+- TTH-020-TEST-018: Variadic calling convention.
+- TTH-020-TEST-019: Cross-module function invocation.
+- TTH-020-TEST-020: Calling-convention mismatch rejection.
+
+### Type layout
+
+- TTH-020-TEST-021: Primitive type size.
+- TTH-020-TEST-022: Primitive type alignment.
+- TTH-020-TEST-023: Structure field offsets.
+- TTH-020-TEST-024: Structure padding behavior.
+- TTH-020-TEST-025: Array stride.
+- TTH-020-TEST-026: Packed structure layout.
+- TTH-020-TEST-027: Explicit alignment layout.
+- TTH-020-TEST-028: Transparent representation.
+- TTH-020-TEST-029: Union representation.
+- TTH-020-TEST-030: Enum discriminant representation.
+- TTH-020-TEST-031: Unknown enum discriminant handling.
+- TTH-020-TEST-032: Niche optimization stability.
+- TTH-020-TEST-033: Zero-sized type ABI.
+- TTH-020-TEST-034: Target-specific data-model differences.
+
+### Ownership and dynamic dispatch
+
+- TTH-020-TEST-035: Borrowed pointer lifetime across calls.
+- TTH-020-TEST-036: Ownership transfer across an ABI boundary.
+- TTH-020-TEST-037: Allocator identity across libraries.
+- TTH-020-TEST-038: Invalid cross-runtime deallocation.
+- TTH-020-TEST-039: Destruction across ABI boundaries.
+- TTH-020-TEST-040: Callback lifetime enforcement.
+- TTH-020-TEST-041: Closure environment representation.
+- TTH-020-TEST-042: Function-table ABI compatibility.
+- TTH-020-TEST-043: Vtable layout mismatch detection.
+- TTH-020-TEST-044: Generic interface compatibility.
+
+### Symbols and linking
+
+- TTH-020-TEST-045: Stable symbol mangling.
+- TTH-020-TEST-046: Explicit symbol export.
+- TTH-020-TEST-047: Symbol visibility enforcement.
+- TTH-020-TEST-048: Symbol collision detection.
+- TTH-020-TEST-049: Symbol version resolution.
+- TTH-020-TEST-050: Missing symbol rejection.
+- TTH-020-TEST-051: Static-link ABI validation.
+- TTH-020-TEST-052: Dynamic-link ABI validation.
+- TTH-020-TEST-053: Relocation compatibility.
+- TTH-020-TEST-054: TLS relocation correctness.
+- TTH-020-TEST-055: LTO external ABI preservation.
+- TTH-020-TEST-056: Incompatible object-file rejection.
+
+### Runtime and foreign integration
+
+- TTH-020-TEST-057: Runtime ABI identity validation.
+- TTH-020-TEST-058: Runtime provider version mismatch.
+- TTH-020-TEST-059: Standard-library ABI compatibility.
+- TTH-020-TEST-060: Panic boundary containment.
+- TTH-020-TEST-061: Unwind ABI compatibility.
+- TTH-020-TEST-062: TLS initialization compatibility.
+- TTH-020-TEST-063: Foreign-created thread registration.
+- TTH-020-TEST-064: Atomic representation compatibility.
+- TTH-020-TEST-065: Mixed-language atomic semantics.
+- TTH-020-TEST-066: C ABI differential validation.
+- TTH-020-TEST-067: Rust interoperability boundary validation.
+- TTH-020-TEST-068: Foreign allocator boundary validation.
+
+### Evolution and compatibility
+
+- TTH-020-TEST-069: Backward ABI compatibility.
+- TTH-020-TEST-070: Forward ABI compatibility.
+- TTH-020-TEST-071: Function signature change detection.
+- TTH-020-TEST-072: Type-size change detection.
+- TTH-020-TEST-073: Alignment change detection.
+- TTH-020-TEST-074: Field-offset change detection.
+- TTH-020-TEST-075: Enum discriminant change detection.
+- TTH-020-TEST-076: Symbol removal detection.
+- TTH-020-TEST-077: Calling-convention change detection.
+- TTH-020-TEST-078: Runtime contract change detection.
+- TTH-020-TEST-079: ABI manifest integrity.
+- TTH-020-TEST-080: ABI comparison report correctness.
+
+### Dynamic libraries, plugins, and platforms
+
+- TTH-020-TEST-081: Dynamic-library initialization ordering.
+- TTH-020-TEST-082: Dynamic-library unloading with outstanding references.
+- TTH-020-TEST-083: Plugin ABI negotiation.
+- TTH-020-TEST-084: Plugin version mismatch.
+- TTH-020-TEST-085: Kernel module ABI validation.
+- TTH-020-TEST-086: Driver structure layout.
+- TTH-020-TEST-087: Device descriptor representation.
+- TTH-020-TEST-088: Cross-architecture ABI qualification.
+- TTH-020-TEST-089: Cross-operating-system ABI qualification.
+- TTH-020-TEST-090: Reproducible ABI metadata generation.
+
+---
+
+## 31. Cross-specification dependencies
+
+| Specification | Dependency |
+|---|---|
+| TTH-001 | Language philosophy and safety guarantees |
+| TTH-002 | Lexical structure and grammar |
+| TTH-003 | Type system |
+| TTH-004 | Ownership, borrowing, and lifetimes |
+| TTH-005 | Memory model, allocation, and provenance |
+| TTH-006 | Contracts and formal verification |
+| TTH-007 | Effect system and execution semantics |
+| TTH-008 | Concurrency and atomic memory model |
+| TTH-009 | Error handling and failure semantics |
+| TTH-010 | Unsafe operations and trusted computing base |
+| TTH-011 | C interoperability |
+| TTH-012 | Rust interoperability |
+| TTH-013 | Modules, packages, crates, and compilation units |
+| TTH-017 | Compile-time execution and metaprogramming |
+| TTH-018 | Standard library and runtime |
+| TTH-019 | Compiler verification and testing |
+
+TTH-020 also establishes constraints for subsequent specifications involving executable formats, dynamic libraries, plugins, package distribution, module loading, debugging, and deployment.
+
+---
+
+## 32. Completion criteria
+
+TTH-020 cannot be considered finalized until:
+
+1. ABI identities and compatibility domains are defined.
+2. The default Tether calling convention is specified.
+3. Stable and unstable type representations are distinguished.
+4. Function and data-pointer ABI behavior is specified.
+5. Aggregate and enum layouts have defined compatibility rules.
+6. Generic and dynamic-dispatch ABI behavior is defined.
+7. Symbol naming and versioning are specified.
+8. Object-file metadata requirements are defined.
+9. Static and dynamic linking compatibility rules are established.
+10. Runtime and standard-library ABI boundaries are specified.
+11. Panic and unwind compatibility is defined.
+12. TLS and atomic interoperability requirements are established.
+13. ABI versioning and evolution policies are finalized.
+14. Machine-readable ABI manifests have a defined schema.
+15. ABI comparison and validation tools are specified.
+16. Kernel, driver, and plugin interfaces have explicit compatibility contracts.
+17. Cross-target ABI qualification is established.
+18. ABI requirements have traceable verification evidence.
+
+---
+
+## 33. Foundational acceptance principle
+
+TTH-020 establishes that a binary interface is a long-term contract, not an accidental consequence of compiler output.
+
+A stable source-level API does not automatically provide a stable binary interface. A stable calling convention does not automatically provide stable type layouts. A successful link does not automatically establish runtime compatibility.
+
+These guarantees must be specified separately and validated together.
+

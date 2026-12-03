@@ -45,7 +45,7 @@ enum class TokenKind : std::uint16_t {
     caret, amp, pipe, tilde, bang,
     shift_left, shift_right,
     and_and, or_or,
-    eq, not_eq, lt, gt, le, ge,
+    eq, not_equal, lt, gt, le, ge,
     assign, plus_assign, minus_assign, star_assign, slash_assign, percent_assign,
     amp_assign, pipe_assign, caret_assign, shift_left_assign, shift_right_assign,
     arrow, fat_arrow, question, question_question, dot, dot_dot, dot_dot_eq, comma, colon,

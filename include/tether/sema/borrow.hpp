@@ -25,6 +25,12 @@ enum class LoanState : std::uint8_t {
     exclusive_active,
 };
 
+[[nodiscard]] constexpr auto core_limits_default_loan_budget() noexcept -> std::uint32_t {
+    return 4096U;
+}
+
+struct BorrowState;
+
 class BorrowChecker {
 public:
     BorrowChecker(tether::core::BumpArena& arena, tether::core::DiagSink& sink) noexcept;
@@ -44,11 +50,8 @@ private:
     tether::core::DiagSink* sink_ = nullptr;
     std::uint32_t errors_ = 0;
     std::uint32_t loan_budget_ = core_limits_default_loan_budget();
+    BorrowState* state_ = nullptr;
 };
-
-[[nodiscard]] constexpr auto core_limits_default_loan_budget() noexcept -> std::uint32_t {
-    return 4096U;
-}
 
 }
 

@@ -24,6 +24,7 @@ inline constexpr std::size_t k_max_struct_fields = 1024U;
 inline constexpr std::size_t k_max_ident_bytes = 256U;
 inline constexpr std::size_t k_max_string_bytes = 4096U;
 inline constexpr std::size_t k_max_integer_digits = 20U;
+inline constexpr std::size_t k_max_interner_entries = 65536U;
 inline constexpr std::size_t k_max_fixed_block_bytes = 8U * 1024U * 1024U;
 inline constexpr std::uint32_t k_max_instantiations = 10000U;
 inline constexpr std::uint32_t k_max_instantiation_depth = 64U;

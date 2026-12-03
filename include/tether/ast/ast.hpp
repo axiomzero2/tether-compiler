@@ -32,16 +32,21 @@ enum class NodeKind : std::uint8_t {
     expr_while, expr_for, expr_break, expr_continue, expr_return,
     expr_unsafe, expr_closure, expr_question, expr_copy, expr_drop,
     expr_undeclared, expr_error,
+    expr_struct, expr_tuple, expr_array, expr_range, expr_const_block,
+    expr_block,
     // Patterns.
     pattern_literal, pattern_binding, pattern_wildcard, pattern_tuple,
     pattern_struct, pattern_path, pattern_range, pattern_or,
     pattern_reference, pattern_at,
 };
 
-enum class UnaryOp : std::uint8_t { neg = 0, not_, deref, addr_of };
+enum class UnaryOp : std::uint8_t { neg = 0, not_, deref, addr_of, move_ };
+enum class LiteralKind : std::uint32_t {
+    unit = 0, integer, floating, char_, string, boolean_true, boolean_false, null_,
+};
 enum class BinaryOp : std::uint8_t {
     add = 0, sub, mul, div, rem, bit_and, bit_or, bit_xor, shl, shr,
-    lt, le, gt, ge, eq, not_eq, and_and, or_or,
+    lt, le, gt, ge, eq, not_equal, and_and, or_or,
 };
 enum class AssignOp : std::uint8_t { plain = 0, add, sub, mul, div, rem, bit_and, bit_or, bit_xor, shl, shr };
 enum class CaptureMode : std::uint8_t { copy = 0, move_, ref_, ref_mut };
@@ -53,8 +58,7 @@ struct Node {
 
 using NodeList = Node**;
 
-struct Attribute {
-    Node base{};
+struct Attribute : Node {
     std::uint32_t name_id = 0;
     std::uint32_t args_text_id = 0;
     bool has_args = false;
@@ -65,21 +69,27 @@ struct AttributeList {
     std::uint32_t count = 0;
 };
 
+struct Expr;
+
 struct TypeExpr : Node {
     std::uint32_t name_id = 0;
     TypeExpr* element = nullptr;
     TypeExpr** args = nullptr;
     std::uint32_t arg_count = 0;
     std::uint64_t const_value = 0;
+    Expr* size_expr = nullptr;
     bool is_mut = false;
     bool has_lifetime = false;
     std::uint32_t lifetime_id = 0;
+    std::uint32_t effects_mask = 0;
 };
 
 struct GenericParam : Node {
     std::uint32_t name_id = 0;
     bool is_const = false;
     TypeExpr* const_type = nullptr;
+    TypeExpr** bounds = nullptr;
+    std::uint32_t bound_count = 0;
 };
 
 struct ContractClause : Node {
@@ -96,9 +106,18 @@ struct Pattern : Node {
     Pattern* right = nullptr;
     Pattern** fields = nullptr;
     std::uint32_t field_count = 0;
+    std::uint32_t* field_names = nullptr;
     TypeExpr* pattern_type = nullptr;
     bool is_mut = false;
+    bool is_negative = false;
     bool has_guard = false;
+};
+
+struct MatchArm : Node {
+    Pattern* pattern = nullptr;
+    Expr* guard = nullptr;
+    Expr* body = nullptr;
+    std::uint32_t guard_effects_mask = 0;
 };
 
 struct Expr : Node {
@@ -115,12 +134,16 @@ struct Expr : Node {
     Expr* rhs = nullptr;
     TypeExpr* as_type = nullptr;
     Pattern* bind_pattern = nullptr;
+    MatchArm** arms = nullptr;
+    std::uint32_t arm_count = 0;
     void* body = nullptr;
     std::uint32_t literal_kind = 0;
+    std::uint32_t flags = 0;
     std::uint8_t unary_op = 0;
     std::uint8_t binary_op = 0;
     std::uint8_t assign_op = 0;
     CaptureMode* capture_modes = nullptr;
+    std::uint32_t* capture_names = nullptr;
     std::uint32_t capture_count = 0;
     bool is_mut = false;
     bool has_label = false;
@@ -137,8 +160,10 @@ struct Param : Node {
 
 struct VarDecl : Node {
     std::uint32_t name_id = 0;
+    Pattern* pattern = nullptr;
     TypeExpr* declared_type = nullptr;
     Expr* initializer = nullptr;
+    AttributeList attributes{};
     bool is_mut = false;
     bool is_static = false;
     bool is_const = false;
@@ -148,6 +173,7 @@ struct VarDecl : Node {
 struct DeferStmt : Node {
     Expr* action = nullptr;
     CaptureMode* capture_modes = nullptr;
+    std::uint32_t* capture_names = nullptr;
     std::uint32_t capture_count = 0;
 };
 
@@ -164,10 +190,13 @@ struct FnDecl : Node {
     TypeExpr* return_type = nullptr;
     GenericParam** generics = nullptr;
     std::uint32_t generic_count = 0;
+    TypeExpr** where_clauses = nullptr;
+    std::uint32_t where_count = 0;
     Block* body = nullptr;
     AttributeList attributes{};
     ContractClause** contracts = nullptr;
     std::uint32_t contract_count = 0;
+    std::uint32_t visibility = 0;
     bool is_unsafe = false;
     bool is_extern = false;
     bool is_const = false;
@@ -179,6 +208,7 @@ struct FnDecl : Node {
 struct Field : Node {
     std::uint32_t name_id = 0;
     TypeExpr* type = nullptr;
+    AttributeList attributes{};
     bool is_mut = false;
 };
 
@@ -197,6 +227,7 @@ struct StructDecl : Node {
     GenericParam** generics = nullptr;
     std::uint32_t generic_count = 0;
     AttributeList attributes{};
+    std::uint32_t visibility = 0;
     bool is_tuple_struct = false;
 };
 
@@ -208,6 +239,7 @@ struct EnumDecl : Node {
     std::uint32_t generic_count = 0;
     TypeExpr* discriminant_type = nullptr;
     AttributeList attributes{};
+    std::uint32_t visibility = 0;
 };
 
 struct UnionDecl : Node {
@@ -215,6 +247,7 @@ struct UnionDecl : Node {
     Field** fields = nullptr;
     std::uint32_t field_count = 0;
     AttributeList attributes{};
+    std::uint32_t visibility = 0;
 };
 
 struct TraitDecl : Node {
@@ -225,6 +258,8 @@ struct TraitDecl : Node {
     std::uint32_t supertrait_count = 0;
     GenericParam** generics = nullptr;
     std::uint32_t generic_count = 0;
+    AttributeList attributes{};
+    std::uint32_t visibility = 0;
     bool is_unsafe = false;
 };
 
@@ -235,6 +270,10 @@ struct ImplDecl : Node {
     std::uint32_t method_count = 0;
     GenericParam** generics = nullptr;
     std::uint32_t generic_count = 0;
+    TypeExpr** where_clauses = nullptr;
+    std::uint32_t where_count = 0;
+    AttributeList attributes{};
+    std::uint32_t visibility = 0;
     bool has_trait = false;
     bool is_unsafe = false;
 };
@@ -243,12 +282,14 @@ struct ModDecl : Node {
     std::uint32_t name_id = 0;
     Node** items = nullptr;
     std::uint32_t item_count = 0;
+    AttributeList attributes{};
     bool is_file_referenced = false;
     std::uint32_t visibility = 0;
 };
 
 struct UseDecl : Node {
     std::uint32_t path_id = 0;
+    AttributeList attributes{};
     std::uint32_t visibility = 0;
 };
 
@@ -257,6 +298,7 @@ struct TypeAliasDecl : Node {
     TypeExpr* target = nullptr;
     GenericParam** generics = nullptr;
     std::uint32_t generic_count = 0;
+    AttributeList attributes{};
     std::uint32_t visibility = 0;
 };
 

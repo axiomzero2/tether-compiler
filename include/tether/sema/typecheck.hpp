@@ -30,6 +30,8 @@ enum class Effect : std::uint8_t {
     count,
 };
 
+struct TypeCheckState;
+
 struct FunctionModel {
     std::uint32_t name_id = 0;
     const tether::ast::FnDecl* decl = nullptr;
@@ -71,6 +73,7 @@ private:
     CheckedProgram model_{};
     std::uint32_t errors_ = 0;
     std::uint32_t instantiation_count_ = 0;
+    TypeCheckState* state_ = nullptr;
 };
 
 [[nodiscard]] constexpr auto effect_bit(Effect effect) noexcept -> std::uint32_t {

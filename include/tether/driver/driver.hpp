@@ -16,6 +16,7 @@
 #include <string_view>
 
 #include "tether/codegen/codegen.hpp"
+#include "tether/core/diag.hpp"
 
 namespace tether::driver {
 
@@ -51,6 +52,17 @@ struct Invocation {
         -> std::expected<Options, ExitCode>;
 
     [[nodiscard]] static auto run(const Options& options) noexcept -> ExitCode;
+
+    // Compiles in-memory source text; identical pipeline and exit codes as run.
+    // The diagnostics overload routes every diagnostic to the given sink
+    // instead of printing the sorted list to stderr.
+    [[nodiscard]] static auto run(const Options& options,
+                                  core::DiagSink& diagnostics) noexcept -> ExitCode;
+    [[nodiscard]] static auto run_source(std::string_view source,
+                                         const Options& options) noexcept -> ExitCode;
+    [[nodiscard]] static auto run_source(std::string_view source, const Options& options,
+                                         core::DiagSink& diagnostics) noexcept -> ExitCode;
+
     [[nodiscard]] static auto version_banner() noexcept -> std::string_view;
 };
 

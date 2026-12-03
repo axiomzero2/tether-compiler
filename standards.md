@@ -15766,3 +15766,1144 @@ Reason: Tier 2 documentation is vague and lacks silicon reality. Does not mentio
 Rule: CEP&CC 68.3.2
 Action: Rewrite with exact microarchitectural analysis and PMC evidence.
 ```
+
+
+# 69. Tether Companion Policy (CEP&T)
+
+**Status:** Normative. Extends CEP&CC 0.4 for the Tether language (TTH-001 … TTH-020).
+**Dialect name:** `CEP&T` — the CEP-constrained Tether subset.
+**Precedence:** Where this chapter is stricter than TTH or the general CEP&CC rules, this chapter wins. Where this chapter is silent, TTH applies, then CEP&CC (Ch. 22, 23, 32–34, 38, 39–49, 52–54, 61–68).
+
+Tether was architected for this standard. That is precisely why it needs its own chapter: Tether mechanically enforces **logical** safety, **resource** visibility, and **effect** containment, and it enforces **none** of the silicon. A Tether program can be memory-safe, race-free, allocation-free, formally proven, and still be twenty times slower than it must be. Tether's guarantees are the floor. CEP&CC is the ceiling. This chapter welds them together.
+
+---
+
+## 69.1 The CEP&T Prime Law
+
+> **Tether proves it is safe. CEP&CC proves it is fast. Neither proof substitutes for the other.**
+>
+> A Tether function is not compliant because the borrow checker accepted it.
+> A Tether function is not compliant because Lean discharged its postcondition.
+> A Tether function is compliant only when its effects are declared, its resources are bounded and named, its unsafe surface is contracted, its verification status is truthful, **and** its cycle cost is measured on the target microarchitecture.
+
+Four corollaries, each Severity 0 on violation:
+
+1. **No effect laundering.** Declaring `#[effects()]` and reaching an effect through `unsafe`, FFI, a macro, a destructor, or a compiler-generated helper is falsification, not a bug.
+2. **No proof laundering.** A `spec_only` contract, an `assume`, a solver timeout, or a bounded model-check result must never be reported as `proven`.
+3. **No safety laundering.** `unsafe` does not disable ownership, effects, contexts, or initialization checking, and must never be used to route around them for speed.
+4. **No locality laundering.** A verified, ownership-checked, cache-hostile data structure is still a Chapter 63 defect.
+
+---
+
+## 69.2 Dialect canonicalization: resolving TTH's internal conflicts
+
+TTH-001…020 contains mutually contradictory syntax and semantics across revisions. CEP&CC Law 2 (no silent assumptions) forbids a codebase from silently picking one. Every CEP&T project **must** pin the canonical forms below in `.cep/tether_dialect.json`, and the compiler and linter must reject the rejected forms.
+
+| # | Conflict | TTH sources | **CEP&T canonical** | Rejected |
+|---|---|---|---|---|
+| C-01 | Attribute syntax | TTH-002 §11.3 `@repr(C)` vs. TTH-005 amendment `#[repr(C)]` | `#[...]` only | `@` attributes anywhere |
+| C-02 | Effect declaration | TTH-002 §8.1 trailing `effects { ... }` vs. TTH-007 §4 `#[effects(...)]` | `#[effects(...)]` attribute | trailing `effects {}` |
+| C-03 | Context declaration | TTH-007 §8.1 `#[contexts(...)]` | `#[contexts(...)]`, mandatory on every `fn` | implicit "task-only" default |
+| C-04 | Borrow creation | TTH-004 §4.1 `borrow<'a>(x)` vs. §21.1 `borrow::<'a>(x)` | turbofish: `borrow::<'a>(x)` | non-turbofish lifetime args |
+| C-05 | Destruction | TTH-002 §10 `drop(resource)` vs. TTH-005 §22.4 `drop(move resource)` | `drop(move x);` | `drop(x);` |
+| C-06 | Operator overloading | TTH-003 §10.8 prohibited vs. TTH-015 §9 permitted | **Banned in CEP&T-0.** Named methods (`checked_add`, `wrapping_mul`). Permitted in CEP&T-1/2 only for conventional arithmetic on value types, with effects declared | overloaded operators in hot code; any overload of `&&`, `\|\|`, `,`; DSL operators anywhere |
+| C-07 | Compound assignment | TTH-002 §6.5 excluded vs. TTH-015 §3.5 present | Excluded. `x = copy(x) + 1_u64;` | `+=`, `-=`, `++`, `--` |
+| C-08 | Borrow sigil vs. intrinsic | `&'a T` is a *type*; `borrow::<'a>()` is the *operation* | Both, distinct. `&` in expression position is banned; use the intrinsic | `&x` / `&mut x` as expressions |
+| C-09 | Field access auto-deref | TTH-004 §4.4 explicit deref | `(*view).field` | implicit deref chains |
+| C-10 | Naming: constants | CEP §33.15 `kPascalCase` vs. TTH/Rust `SCREAMING_SNAKE_CASE` | **Tether style wins for `.tth`:** `SCREAMING_SNAKE_CASE`. Constants still require CEP justification comments (§11.2) | `kPascalCase` in `.tth`; `SCREAMING` in `.cpp` |
+
+**Rule:** A `.tth` file that mixes canonical and rejected forms is a Severity 1 defect. A dialect file that does not exist is a Severity 1 defect. A compiler that accepts both forms without a pinned dialect is a Severity 0 toolchain defect (Ch. 38.7 silent feature fallback).
+
+---
+
+## 69.3 CEP&T conformance classes
+
+| Class | Maps to | Tether verification profile (TTH-006) | Runtime profile (TTH-018 §25) | Panic policy (TTH-009) |
+|---|---|---|---|---|
+| **CEP&T-0** | CEP-0 / HPC-0 / RCS-0 | `prove` (Profile C) for all contracts on the path | `freestanding`, `kernel`, `boot`, `realtime`, `minimal` | `abort` or `halt`; `unwind` **banned** |
+| **CEP&T-1** | CEP-1 / HPC-1 / RCS-1 | `hybrid`; unresolved obligations recorded | `hosted`, `kernel` | `abort` default; `unwind` only with FFI containment proof |
+| **CEP&T-2** | CEP-2 / HPC-2 / RCS-2 | `spec_only` or `runtime` | `hosted` | any, documented |
+
+**Binding rules:**
+
+* A CEP&T-0 crate must set `#![no_std]` unless a documented, audited `alloc`/`std` dependency is waived. Transitive `std` linkage is a Severity 0 defect (TTH-018-INV-038).
+* A CEP&T-0 crate must declare its runtime profile and its required runtime services in the crate manifest. Undeclared runtime linkage is Severity 0.
+* Mixing profiles inside one call graph is permitted **only downward**: `prove` may call `prove`; `prove` may not rely on a `spec_only` callee's contract as a proven fact (TTH-006-INV-007). Violation is Severity 0 proof laundering.
+
+---
+
+## 69.4 File, module, and crate topology
+
+Tether files use `.tth`. Chapter 62 (Atomic File) and Chapter 32 apply in full.
+
+```text
+kernel/
+├── Tether.toml                  # package manifest (TTH-013 §9)
+├── Tether.lock                  # exact resolved dependency identities
+├── src/
+│   ├── lib.tth                  # crate root: `pub mod` declarations only
+│   ├── hot/                     # CEP&T-0
+│   │   ├── decode/opcode.tth
+│   │   └── sched/pick_next.tth
+│   ├── cold/                    # CEP&T-1
+│   │   └── config/parse.tth
+│   ├── target/                  # arch-specific; only place unsafe hw lives
+│   │   ├── arm64/{mmio.tth,barriers.tth,cache.tth}
+│   │   └── riscv64/{mmio.tth,barriers.tth}
+│   ├── ffi/                     # extern "C" boundaries only, thin
+│   │   └── c/decoder.tth
+│   └── generated/               # deterministic generator output only
+├── proofs/                      # Lean sources, .ttp bundles (TTH-006 §10.4)
+└── benches/
+```
+
+**Mandatory:**
+
+1. One `mod` tree, one crate root, explicit `pub mod` declarations. Filesystem-order module discovery is banned (TTH-013-OQ-001 resolved: **explicit only**).
+2. Hot and cold code must not share a `.tth` file. A file's `CEP:CLASS` is singular.
+3. Target-specific code (`#[cfg(target_arch = ...)]`, intrinsics, `asm!`, MMIO layouts) lives only under `target/`. A `#[cfg(target_arch)]` in `hot/` or `cold/` is Severity 0 (Ch. 38.30, 62.3.2).
+4. `ffi/` contains validate → convert → call → convert. Business logic in `ffi/` is Severity 1.
+5. File size limits (Ch. 62.5.1) apply to `.tth` unchanged: 400 / 800 / 1200 lines by class.
+6. Junk-drawer names (`util`, `helper`, `misc`, `common`) are banned in `.tth` exactly as in C++.
+7. Generic instantiation budgets must be declared per crate (TTH-014 §13.7). Unbounded monomorphization is Severity 1.
+
+Crate root example:
+
+```rust
+// CEP:FILE: src/lib.tth
+// CEP:WHAT: Crate root for the kernel memory subsystem.
+// CEP:WHY: Explicit module tree; no filesystem-order discovery.
+// CEP:CLASS: CEP&T-1
+// CEP:STATUS: complete
+// CEP:FAILURE: none; declarations only.
+// CEP:ASSUMES: runtime profile `kernel`; no_std.
+// CEP:COST: compile-time only.
+// CEP:EVIDENCE: build graph review KMEM-004.
+#![no_std]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+pub mod hot;
+pub mod cold;
+pub mod target;
+mod ffi;
+```
+
+---
+
+## 69.5 Naming
+
+Tether style is normative for `.tth`; CEP §33 semantics (no clever names, no lying names, no `fast_*` without evidence) still apply.
+
+| Item | Form | Example |
+|---|---|---|
+| File | `snake_case.tth` | `opcode_decoder.tth` |
+| Module path | `snake_case`, mirrors directory | `crate::hot::decode::opcode` |
+| Type / trait / enum | `PascalCase` | `PhysicalAddress`, `Allocator` |
+| Enum variant | `PascalCase` | `DmaState::DeviceOwned` |
+| `fn`, `let`, `var`, field | `snake_case` | `decode_opcode`, `frame_index` |
+| `const`, `static` | `SCREAMING_SNAKE_CASE` | `PAGE_SIZE_BYTES` |
+| Lifetime | short lowercase | `'a`, `'r`, `'static` |
+| Generic type param | `PascalCase` | `T`, `Domain` |
+| Const generic param | `SCREAMING_SNAKE_CASE` | `const CAPACITY: usize` |
+| Macro | `snake_case!` with crate prefix | `cep_assert!` |
+| FFI symbol | `cep_` prefix, C `snake_case` | `cep_decode_opcode` |
+
+**Banned names:** `fast_*`, `optimized_*`, `safe_*` (unless the safety is machine-proven and cited), `*_new`, `*_old`, `*_final`, `utils`, single letters outside loop indices and math convention.
+
+**Address and handle newtypes are mandatory.** A raw `u64` carrying an address, a file descriptor, a frame number, or a device index is a Severity 0 defect (TTH-003 §5.2, Ch. 66.5):
+
+```rust
+newtype PhysicalAddress = u64;
+newtype VirtualAddress  = u64;
+newtype FrameNumber     = u64;
+newtype ProcessId       = u32;
+```
+
+`type PhysicalAddress = u64;` (transparent alias) is **banned** for identity-bearing quantities. Aliases are for naming, newtypes are for identity.
+
+---
+
+## 69.6 Lexical and literal discipline
+
+Tether already forbids most of what Chapter 66 hunts. CEP&T makes the remainder mechanical.
+
+**Mandatory:**
+
+```rust
+let counter: u64 = 0_u64;                 // type + suffix, both
+let enabled: bool = false;
+let mask: u32 = 0xFF00_0000_u32;
+var index: usize;                          // uninitialized `var` is legal…
+index = 0_usize;                           // …only with definite init before read
+```
+
+**Banned, Severity 0 or 1 as marked:**
+
+| Pattern | Severity | Reason |
+|---|---|---|
+| `let x = 0;` | 1 | no type, no suffix (TTH-003 §2.1) |
+| `let x: u64 = 0;` | 1 | unsuffixed literal |
+| `if (count) {...}` | 0 | truthiness (TTH-003 §6.4) |
+| `a < b < c` | 1 | chained comparison |
+| implicit final-expression return | 1 | TTH-002 §8.3 requires `return` |
+| `x += 1_u64;` | 1 | C-07 |
+| `unsafe` without contract block | 0 | §69.16 |
+| Unicode identifier | 1 | TTH-002 §2.2 |
+| commented-out code | 2 | Ch. 10.14 |
+| `// TODO` without owner+ticket | 1 | Ch. 10.10 |
+
+**Magic numbers (Ch. 11, 66.8).** Tether's suffix requirement does **not** discharge the magic-number rule. `4096_usize` is still a hard-coded assumption:
+
+```rust
+// BAD — Severity 0: hard-coded page size
+let aligned: usize = (addr + 4095_usize) & !4095_usize;
+
+// GOOD
+use crate::target::PAGE_SIZE_BYTES;
+const PAGE_MASK: usize = PAGE_SIZE_BYTES - 1_usize;
+let aligned: usize = (copy(addr) + PAGE_MASK) & !PAGE_MASK;
+```
+
+Named constants still require the CEP justification block (`WHAT/WHY/ASSUMES/EVIDENCE`).
+
+---
+
+## 69.7 Type-system discipline
+
+1. **No inference, no placeholders.** `Buffer<_>`, omitted generic args, and omitted return types are Severity 1 (TTH-003 §9.2).
+2. **Explicit generics at every call site.**
+
+```rust
+let value: u32 = identity::<u32>(42_u32);
+let queue: RingBuffer<u32, 256_usize> = RingBuffer::<u32, 256_usize>::new();
+let none: Option<u64> = Option::<u64>::None;
+```
+
+3. **Conversions are named and classified.** `as` is restricted to the lossless, explicitly-permitted set. Narrowing uses `checked_cast::<T>()?`; modular uses `wrapping_cast::<T>()`; clamping uses `saturating_cast::<T>()`; bit reinterpretation uses `bitcast::<T>()` and requires a validity argument.
+
+```rust
+// BAD — Severity 0: silent truncation (Ch. 66.2)
+let small: u8 = large as u8;
+
+// GOOD
+let small: u8 = large.checked_cast::<u8>()?;
+```
+
+4. **No implicit numeric promotion, ever.** Mixed-width arithmetic in a hot loop is Severity 1 even when it compiles (Ch. 63.5.1 — hidden `movzx`/`cdqe`).
+5. **Variance is invariant by default** (TTH-003 §11). `#[variance(...)]` requires a soundness argument in the comment block and a proof artifact in `prove` profile.
+6. **`Copy` is a claim, not a convenience.** `impl Copy` for a type owning an external resource is Severity 0.
+7. **Layout is explicit at every ABI or hardware boundary:** `#[repr(C)]`, `#[repr(transparent)]`, `#[repr(packed(N))]`, `#[repr(align(N))]`. Alignment arguments must be named target constants, not literals.
+8. **Packed fields:** creating `&'a T` to a potentially unaligned packed field is Severity 0 (TTH-004 §8.6). Use the explicit unaligned read/write ops.
+9. **Enum discriminants from foreign or hardware sources must be validated** before conversion. An unchecked `bitcast` into an enum is Severity 0 (Ch. 66.6).
+10. **No `dyn` in CEP&T-0** (§69.19).
+
+---
+
+## 69.8 Ownership and borrowing discipline
+
+Tether's model is stricter than Rust's and CEP&T does not relax it.
+
+**Canonical forms:**
+
+```rust
+let a: u64 = 100_u64;
+let b: u64 = copy(a);                       // even primitives: explicit copy
+let owned: OwnedBuffer = allocate_buffer()?;
+let moved: OwnedBuffer = move owned;        // explicit move; `owned` now dead
+
+scope<'a> {
+    let view: &'a Buffer = borrow::<'a>(buffer);
+    let len: usize = (*view).length;         // explicit deref
+    inspect(move view);                      // references are moved too
+}                                            // owner suspended for the whole scope
+
+scope<'a> {
+    let m: &'a mut Buffer = borrow_mut::<'a>(buffer);
+    scope<'b> {
+        let child: &'b mut Buffer = reborrow_mut::<'b>(m);
+        modify(move child);
+    }                                        // parent suspended until here
+    end_borrow(move m);                      // explicit early termination
+}
+```
+
+**Banned, with severity:**
+
+| Pattern | Sev | Rule |
+|---|---|---|
+| `let second: OwnedBuffer = first;` | 0 | implicit ownership transfer (TTH-004 §2.5) |
+| reading a named place without `copy`/`move`/`borrow` | 1 | TTH-004 §21.2 |
+| `&x` / `&mut x` as expressions | 1 | C-08 |
+| using a parent reference while a child reborrow is live | 0 | TTH-004 §6.4 |
+| relying on last-use shortening instead of `end_borrow`/scope end | 1 | TTH-004 §14.8 — declared lexical lifetime is authoritative |
+| overlapping `borrow_mut` of unknown-disjointness indices | 0 | conservative overlap (TTH-004 §8.3) |
+| `unsafe` to manufacture two `&mut` to the same place | 0 | Integrity Breach, §69.16 |
+| returning `&'a` to a local | 0 | TTH-004 §5.4 |
+| partial move out of a type with `Drop` | 0 | TTH-004 §10.5 |
+
+**Disjoint field borrows** are permitted and encouraged over whole-struct borrows in hot code — they are the only way to keep two mutable cursors without `unsafe`:
+
+```rust
+scope<'a> {
+    let head: &'a mut usize = borrow_mut::<'a>(ring.head);
+    let tail: &'a mut usize = borrow_mut::<'a>(ring.tail);
+    // ring as a whole is suspended; head and tail are provably disjoint.
+}
+```
+
+**Dynamic slice splitting** must use the verified split operation with a non-overlap guarantee. Hand-rolled pointer arithmetic to split a slice is Severity 0.
+
+---
+
+## 69.9 Resource lifecycle: `MustConsume`, `defer`, `drop`
+
+Tether has **no implicit destructors**. Every non-`Copy` owned value must be moved, dropped, deferred, or consumed. This is CEP&CC Law 6 discharged by the compiler — do not squander it.
+
+```rust
+let res: DeviceResource = acquire_resource()?;
+defer release_resource(move res);            // ownership moves into the cleanup
+
+let buf: OwnedBuffer = allocate_buffer()?;
+consume(move buf);                            // or: drop(move buf);
+```
+
+**Mandatory:**
+
+1. `drop(move x);` — never `drop(x);` (C-05).
+2. Every `?` path must discharge outstanding `MustConsume` obligations. The compiler enforces this; a `defer` added *after* a `?` that can fail is a logic defect and Severity 0.
+3. `defer` actions run in reverse registration order, must be non-failing, non-panicking, non-blocking, non-suspending, and context-compatible.
+4. Fallible release is a **separate explicit call before destruction**:
+
+```rust
+device.close()?;        // fallible, explicit, error is handled
+drop(move device);      // infallible, bounded
+```
+
+5. `impl Drop` must consume every owned field, must not resurrect, must not panic, must declare its effects, and must be valid in every context where the value can be destroyed.
+
+**Banned:**
+
+| Pattern | Sev | Reason |
+|---|---|---|
+| `Drop` impl performing I/O, flush, DMA wait, or network | 0 | TTH-007 §10.2; hidden cost at scope exit |
+| `Drop` impl that can block or suspend | 0 | context violation |
+| `defer` capturing by reference a value that outlives the scope | 0 | dangling cleanup |
+| discarding a `MustConsume` value | 0 | resource leak = Law 6 |
+| `drop` twice | 0 | compiler-rejected; attempting via `unsafe` is Integrity Breach |
+| overwriting a live resource handle | 0 | TTH-004 §10.6 |
+
+---
+
+## 69.10 Memory domains and allocation
+
+**Storage class must be explicit and named.** Tether's five classes map to CEP budgets as follows:
+
+| Class | CEP&T-0 policy | Evidence required |
+|---|---|---|
+| `static` | preferred | linker map, region budget |
+| `stack` | preferred, bounded | static stack analysis + high-water |
+| `region` | permitted, capacity named | capacity constant + overflow policy |
+| `heap` | **banned after init** | — |
+| `hardware` | permitted via typed capability | mapping contract + MMIO/DMA rules |
+
+```rust
+// stack: bounded, explicit
+stack let scratch: [u8; SCRATCH_BYTES];
+
+// region: named capacity, explicit lifetime, explicit destruction
+scope<'r> {
+    let region: Region<'r, FRAME_ARENA_BYTES> = Region::create()?;
+    let node: Owned<Node, Region<'r>> = region.allocate_value::<Node>(init)?;
+    // ... no reference to `node` may escape 'r
+    region.destroy(move region);
+}
+
+// heap: CEP&T-1 only, allocator named, failure explicit
+let buf: Owned<Buffer, KernelHeap> = kernel_heap.allocate_value::<Buffer>(init)?;
+kernel_heap.deallocate(move buf);
+```
+
+**Mandatory:**
+
+1. Every capacity is a named constant tied to the resource budget (Ch. 39.3). `Region<4096_usize>` with a bare literal is Severity 0.
+2. Region overflow returns an explicit error; **silent fallback to heap is Severity 0** (TTH-005 MEM-TEST-040, Ch. 66.3).
+3. Storage ≠ object. `Block<Uninitialized>` must go through `initialize::<T>()` / `Uninit::<T>::write()`. Reading raw storage as `T` is Severity 0.
+4. Zeroing ≠ initialization. `allocate_zeroed` followed by treating bytes as a validity-constrained `T` (enum, `bool`, non-null wrapper, reference) without a validity proof is Severity 0 (TTH-005 §6.4, §10.8).
+5. Allocation-size arithmetic uses checked ops. `count * size_of::<T>()` unchecked is Severity 0 (Ch. 66.4).
+6. Deallocation consumes the exact allocation handle from the exact allocator. Cross-allocator free is Severity 0.
+7. Region reset advances the epoch; reusing a pre-reset handle is Severity 0.
+8. Stack budget must be declared and statically bounded per task/ISR (Ch. 40.4). Unbounded `stack_alloc` is Severity 0.
+
+**CEP&T stack comment obligation:**
+
+```rust
+// CEP:TTH-STACK: 1024 B budget; static worst-case 640 B; margin 384 B.
+// CEP:EVIDENCE: stack-analysis KMEM-STK-07.
+```
+
+---
+
+## 69.11 Hardware memory: MMIO, DMA, physical, page tables
+
+This is where Tether is genuinely better than C/Rust and where CEP&T must not let that advantage rot.
+
+**MMIO:**
+
+```rust
+let regs: Mmio<DeviceRegisters, ReadWrite> =
+    device.map_registers(base, size)?;
+
+let status: u32 = regs.read_volatile::<u32>(STATUS_REGISTER)?;
+regs.write_volatile::<u32>(CONTROL_REGISTER, CONTROL_ENABLE)?;
+```
+
+**Banned, Severity 0:**
+
+* Ordinary `&T` / `&mut T` to device memory (TTH-005 §15.4).
+* Dereferencing a `*mut[Device] u32` as if it were RAM to "avoid the volatile overhead".
+* Assuming `volatile` provides atomicity, CPU ordering, or device synchronization. It provides none (TTH-008 §14.1).
+* Read-to-clear / write-1-to-clear / write-only registers exposed through a generic unrestricted struct. Use distinct access capabilities.
+* Using an MMIO handle after unmap.
+
+**DMA — the ownership state machine is not optional:**
+
+```rust
+let buf: DmaBuffer<NetDev, u8> = dma.allocate::<RX_RING_BYTES>()?;
+buf.sync_for_device()?;                          // non-coherent only
+let sub: DmaSubmission<NetDev> = device.submit_dma(move buf)?;
+// CPU access to the buffer is now a compile error.
+let buf: DmaBuffer<NetDev, u8> = sub.complete()?;
+buf.sync_for_cpu()?;
+```
+
+**Banned, Severity 0:**
+
+| Pattern | Reason |
+|---|---|
+| CPU write while `DeviceOwned` | TTH-005 §16.2 |
+| treating timeout as completion | device may still write (TTH-005 §16.4) |
+| cancellation assumed to stop the device | separate hardware protocol required |
+| deallocating/unmapping with outstanding device ownership | MEM-017 |
+| missing `sync_for_device`/`sync_for_cpu` on non-coherent DMA | MEM-TEST-049 |
+| `DmaBuffer` for a device other than its parameterized one | MEM-TEST-050 |
+
+**Physical / virtual:**
+
+* `PhysicalAddress` and `VirtualAddress` are distinct newtypes; translation is an explicit, effect-declaring operation.
+* Integer-to-pointer casts do **not** create provenance (TTH-005 §13.3). `addr as *mut u32` followed by dereference is Severity 0 even inside `unsafe` unless a mapping capability established the provenance.
+* Cross-allocation pointer arithmetic is Severity 0.
+* Page-table mutation requires the privileged capability, correct entry representation, and explicit TLB/cache invalidation. A "release store" is not a device or TLB barrier.
+* W^X is default. Writable+executable mapping requires an explicit privileged op plus a security contract (Ch. 22, 38.38).
+
+---
+
+## 69.12 Effects and execution contexts
+
+**Every `fn` carries `#[effects(...)]` and `#[contexts(...)]`. No exceptions, no defaults.**
+
+```rust
+#[effects()]                                   // provably zero observable effects
+#[contexts(task, interrupt, nmi, async_poll)]
+#[requires(opcode < OPCODE_TABLE_LEN)]
+#[ensures(result.is_ok() || result == Err(DecodeError::BadOpcode))]
+pub fn decode_opcode(opcode: u8) -> Result<OpcodeInfo, DecodeError> {
+    if (opcode >= OPCODE_TABLE_LEN) {
+        return Err(DecodeError::BadOpcode);
+    }
+    return Ok(copy(OPCODE_TABLE[opcode as usize]));
+}
+```
+
+**Effect containment rules:**
+
+1. `E(impl) ⊆ E(decl)`. Subsetting is fine; widening is Severity 0.
+2. Effects are transitive across direct calls, indirect calls, callbacks, trait methods, destructors, generics, macros, and compiler-generated helpers (TTH-007-INV-003).
+3. `unsafe` does not grant effects. FFI does not grant effects. A macro does not grant effects.
+4. `memory_read(region)` is for externally observable/mutable state — not for reading immutable arguments. Over-declaring to silence the checker is Severity 2; **under-declaring is Severity 0**.
+5. Effect aliases (`#[effect_set]`) expand to primitives only; they cannot invent primitives.
+
+**Context policy (default, TTH-007 §8.2) — CEP&T-0 tightening in bold:**
+
+| Effect | task | interrupt | nmi | panic | boot |
+|---|---|---|---|---|---|
+| heap allocation | capability-gated | **no** | **no** | **no** | init-only |
+| blocking / yield / suspend | yes | **no** | **no** | **no** | **no** |
+| blocking locks | yes | **no** | **no** | **no** | **no** |
+| device I/O | capability-gated | restricted | restricted | restricted | yes |
+| atomics | yes | yes, ordered | restricted | restricted | yes |
+| formatting / logging | cold only | **bounded trace buffer only** | **bounded only** | **bounded only** | bounded |
+
+**Banned, Severity 0:**
+
+* An ISR/NMI transitively reaching an allocating, blocking, or suspending function.
+* `#[contexts(interrupt)]` on a function whose callees are task-only.
+* Local interrupt masking treated as global mutual exclusion (TTH-008-INV-009).
+* `#[effects()]` on a function that formats, logs, allocates, or reads a clock.
+
+**Required comment coupling:** the declared attribute and the comment must agree, mechanically:
+
+```rust
+// CEP:TTH-EFFECTS: #[effects(memory_read(packet), io_write(NetDev))]
+// CEP:TTH-CONTEXT: #[contexts(task)]
+```
+
+---
+
+## 69.13 Concurrency and atomics
+
+1. **No default memory ordering.** Every atomic op names its ordering. Omission is a compile error; supplying `SeqCst` "to be safe" in hot code without justification is Severity 1 (Ch. 8.43).
+
+```rust
+let prev: u64 = counter.fetch_add(1_u64, Ordering::Relaxed);
+ready.store(true, Ordering::Release);
+if (ready.load(Ordering::Acquire)) { /* … */ }
+```
+
+2. Invalid orderings (`Acquire` on store, `Release` on load, `AcqRel` on load/store, failure ordering stronger than success) are Severity 0.
+3. `AtomicPtr<T>` load does **not** grant ownership or lifetime. Dereferencing a loaded pointer without a reclamation protocol (hazard/epoch/RCU/quiescent) is Severity 0 (TTH-008 §4.5, §10).
+4. Lock guards carry the access capability. Guards must not be leaked, copied, or held across suspension. `Drop` for a guard must be non-blocking in ISR-capable contexts.
+5. **Locks are banned in CEP&T-0.** Spinlocks are permitted only in the interrupt-safe variant with a bounded critical section, a documented lock order (Ch. 45.1), and a measured max hold time.
+6. Per-CPU state requires stable CPU identity + migration prohibition + reentrancy analysis. `#[per_cpu]` alone proves nothing (TTH-008 §16.1).
+7. False sharing is a Chapter 63 defect regardless of Tether's race freedom. `#[repr(align(CACHE_LINE_BYTES))]` on independently-written per-CPU/per-thread counters is mandatory when `perf c2c` shows bouncing.
+8. `unsafe impl Send` / `unsafe impl Sync` requires a written safety argument and a proof artifact in `prove` profile. Blanket `unsafe impl Sync` to silence the checker is an Integrity Breach.
+9. Progress claims (`lock_free`, `wait_free`) require the formal definition and evidence. "It uses atomics" is not lock-free (TTH-008 §9.1).
+
+---
+
+## 69.14 Errors, panic, abort
+
+1. **`Result` must be consumed.** Ignoring a `Result` is Severity 0 (TTH-009 §3.1, Ch. 66.4). Explicit discard requires the sanctioned discard operation plus a justification comment.
+2. `?` propagates, performs all cleanup, and preserves the error. Implicit error conversion is banned; `From` impls must be explicit and lossless or explicitly wrapping.
+3. Error payloads in CEP&T-0 must be fixed-size, allocation-free, trivially or explicitly destructible. `String`/`Vec` in an error type is Severity 0.
+4. **CEP&T-0 is panic-free.** `panic!`, `unwrap`, `expect`, `todo!`, `unimplemented!`, indexing that can panic, and arithmetic that can trap must be absent or proven unreachable with a discharged contract.
+
+```rust
+// BAD — Severity 0: possible panic in hot path
+let e: OpcodeInfo = copy(TABLE[idx]);          // idx unproven
+
+// GOOD — proven index
+#[requires(idx < TABLE_LEN)]
+fn entry(idx: usize) -> OpcodeInfo
+effects {}
+{ return copy(TABLE[idx]); }
+```
+
+5. Panic policy is per-crate and explicit. `unwind` is banned in CEP&T-0 and banned across every `extern "C"`, ISR, NMI, and hardware-exception boundary regardless of class (TTH-009 §7.4).
+6. Double panic ⇒ immediate abort via a bounded, allocation-free emergency path.
+7. `abort` does not promise cleanup. Any comment claiming RAII-style cleanup on abort is a stale-documentation defect (Law 8).
+8. Allocation failure must be reportable **without allocating** (TTH-ERR-INV-012). A formatting allocator-OOM message is Severity 0.
+9. Mutex poisoning, if used, is a diagnostic, never a memory-safety mechanism.
+
+---
+
+## 69.15 Contracts and formal verification
+
+**Attribute set (canonical):**
+
+```rust
+#[requires(...)] #[ensures(...)] #[type_invariant(...)]
+#[loop_invariant(...)] #[modifies(...)] #[decreases(...)]
+#[terminates] #[logic] #[ghost] #[suspend_invariant(...)]
+```
+
+**Rules:**
+
+1. Contract expressions are pure, deterministic, terminating, side-effect-free, memory-safe, and explicitly typed. Calling an ordinary effectful `fn` from a contract is Severity 0.
+2. `old(expr)` must be runtime-evaluable within a bounded representation or rejected in `runtime`/`hybrid`. Silent heap snapshotting is Severity 0.
+3. Quantifiers must range over finite, bounded domains for runtime checking. Unbounded `forall` in a runtime-checked contract is Severity 0.
+4. **Mathematical integers ≠ machine integers.** Proving `x + 1 > x` over `ℤ` and applying it to `u64` is Severity 0 model infidelity (Ch. 54.4.1).
+5. **`assume` is banned in CEP&T-0.** In CEP&T-1 it requires: explicit attribute, recorded obligation list, written justification, TCB-manifest entry, and an expiring waiver. An `assume` that weakens a memory-safety obligation is Severity 0 anywhere.
+6. Verification status must be truthful per obligation: `proven` / `runtime-checked` / `trusted` / `unresolved`. Reporting a hybrid artifact as "verified" is an Integrity Breach (§69.1 corollary 2, Ch. 65.7).
+7. Solver policy (TTH-006): cvc5 primary, Z3 secondary, Lean 4 for higher-order. **Solvers are proof producers, not authorities.** Alethe certificates checked by Carcara with **zero holes**; Lean terms kernel-checked. An unchecked `unsat` treated as proof is Severity 0.
+8. SMT is **banned from the per-commit gate** (Ch. 65.2). Per-commit uses HUNTER (Ch. 67) and diff-fuzz. SMT/Lean run in release qualification with declared, bounded timeouts. A timeout is `UNPROVEN`, never `PROVEN`.
+9. `#[ghost]` state is erased. Ghost values reaching runtime code, or ghost state authorizing a memory operation, is Severity 0.
+10. Partial correctness is the default. `#[terminates]` is an explicit total-correctness claim requiring a well-founded `#[decreases]`. Sched/idle loops are legitimately non-terminating and must not be annotated `#[terminates]`.
+11. Zero `sorry` / `Admitted` / holey certificates in any FV-0 / CEP&T-0 proof (Ch. 54.3).
+
+**Proof comment obligation:**
+
+```rust
+// CEP:TTH-CONTRACT: prove (Profile C). 14 obligations discharged, 0 assume.
+// CEP:TTH-PROOF: proofs/decode.ttp, cvc5+Alethe/Carcara, Lean kernel-checked.
+// CEP:FV-SORRY-COUNT: 0
+```
+
+---
+
+## 69.16 Unsafe and the TCB
+
+`unsafe` authorizes **specific operations**, not a mode. Everything else stays checked.
+
+**Permitted categories only:** raw memory access, object construction in `Uninit`, allocator internals, synchronization internals, hardware/privileged ops, inline `asm!`, FFI, runtime internals.
+
+**Every unsafe block or `unsafe fn` requires a machine-readable contract:**
+
+```rust
+/// # Safety
+/// - `ptr` has provenance over a live mapping of at least 4 bytes.
+/// - `ptr` is 4-byte aligned (checked by caller's airlock).
+/// - The referent is initialized and remains live for `'a`.
+/// - No conflicting safe reference exists for `'a`.
+// CEP:UNSAFE: raw read of a validated MMIO-adjacent descriptor.
+// CEP:TTH-UNSAFE-ID: TTH-UNS-MEM-READ-001
+// CEP:ASSUMES: alignment + lifetime discharged by validate_descriptor().
+// CEP:EVIDENCE: HUNTER airlock discharge KMEM-AD-03; proof decode.ttp.
+unsafe {
+    let value: u32 = ptr.read();
+}
+```
+
+**Banned, Severity 0 (Integrity Breach where marked):**
+
+| Pattern | Classification |
+|---|---|
+| `unsafe` to create aliased `&mut` for speed | Integrity Breach |
+| `unsafe` to call an allocating/blocking fn under `#[effects()]` | Integrity Breach |
+| `unsafe impl Send/Sync` without argument | Severity 0 |
+| `unsafe` to bypass `MustConsume` accounting | Integrity Breach |
+| `asm!` with false `nomem`/`nostack`/clobber declarations | Severity 0 |
+| `unsafe` block with no contract | Severity 1 |
+| public **safe** `fn` whose safety depends on undocumented caller obligations | Severity 0 (must be `unsafe fn`) |
+| integer→pointer→deref without established provenance | Severity 0 |
+
+**TCB manifest is mandatory per release** (TTH-010 §14, §16.1): every unsafe site, its category, its contract ID, its verification level (U0…U5), the reachable-from set (which safe public APIs depend on it), and its trusted assumptions (hardware, firmware, foreign code). A release without a TCB inventory is not qualified.
+
+---
+
+## 69.17 FFI: C and Rust
+
+Tether's FFI rules (TTH-011/012) are already CEP-shaped. CEP&T makes them mechanical.
+
+```rust
+#[repr(C)]
+pub struct CepDeviceConfig {
+    pub identifier: u32,
+    pub flags: u32,
+}
+
+#[no_mangle]
+pub extern "C" fn cep_device_init(config: *const CepDeviceConfig) -> i32 {
+    // airlock: null, alignment, lifetime, discriminant validation
+    let cfg: &CepDeviceConfig = match validate_config(config) {
+        Ok(c) => c,
+        Err(e) => return error_code(e),
+    };
+    return match init(copy(cfg.identifier), copy(cfg.flags)) {
+        Ok(()) => 0_i32,
+        Err(e) => error_code(e),
+    };
+}
+```
+
+**Mandatory:**
+
+1. `extern "C"` + `#[repr(C)]` (or `#[repr(transparent)]` where qualified) on every boundary type. Layout differential-tested against the target C compiler (`sizeof`, `alignof`, offsets, aggregate passing, return convention).
+2. **Rust native ABI is not stable and must not be assumed.** Rust interop uses the C ABI, opaque handles, or versioned function tables (TTH-012 §2).
+3. Every pointer, length, enum discriminant, and callback is validated at the airlock. "The caller already checked" is Severity 0 (Ch. 66.6).
+4. Ownership direction is documented per parameter: borrowed-for-call / borrowed-for-`'a` / transferred / opaque / static.
+5. **Allocator isolation:** memory created by Rust/C is destroyed by Rust/C. Cross-runtime `free` is Severity 0.
+6. No unwinding across the boundary. Ever. Default is contain-and-abort or boundary-local error code.
+7. Callbacks declare lifetime, deregistration semantics, reentrancy, and permitted execution contexts. A callback that can fire after its Tether state is destroyed is Severity 0.
+8. `bool`, `char`, `enum`, ZSTs, `String`, `Vec`, `Box`, `&T`, `dyn Trait`, closures, tuples, and `Future` must not cross the stable ABI by value (TTH-012 §6). Use integer representations + validation, or opaque handles.
+9. Generated headers/bindings are deterministic, golden-tested, and subject to every CEP rule (Ch. 28.4, 32.7).
+
+---
+
+## 69.18 Compile-time execution and macros
+
+1. `const fn` and `const { … }` blocks are deterministic, resource-bounded, and independent of optimization level.
+2. Compile-time budgets are declared and enforced: evaluation steps, recursion depth, memory, expansion depth, generated tokens, generated declarations, instantiations (TTH-017 §16). Exhaustion is a diagnostic, never truncated output.
+3. No ambient authority in compile-time code: no network, no undeclared filesystem, no environment, no clock, no entropy. Declared inputs are hashed into the build fingerprint.
+4. Procedural macros run sandboxed with explicit capabilities. A macro that reads undeclared env or fetches network in a release build is Severity 0 (Ch. 22.11, 51.3.2).
+5. Macro-generated code gets **no exemption**: full type, ownership, effect, context, and verification checking, plus CEP comments emitted by the generator.
+6. Host/target separation: `size_of::<usize>()` in a target-facing constant uses the **target** width. Host leakage is Severity 0 (TTH-017 §18.1).
+7. Generated declaration identity is content-derived, never address- or PID-derived.
+8. Reflection respects visibility. Privileged reflection that reads private declarations of other modules is Severity 0.
+
+---
+
+## 69.19 Generics, traits, dispatch
+
+1. **Static dispatch by default.** Monomorphization; instantiation count and code size are reported and budgeted.
+2. **`dyn Trait` is banned in CEP&T-0.** Trait objects introduce an indirect call and a vtable load; that is Chapter 63.6.4 hidden indirection. Permitted in CEP&T-1/2 with measured dispatch cost.
+3. Coherence and orphan rules are enforced; overlapping impls are Severity 0. Specialization is not in Tether 0.1 and must not be emulated via macro tricks.
+4. Trait method impls must satisfy the trait's effects and contexts. An impl that adds `allocation` to an effect-free trait method is Severity 0.
+5. Generic code may only rely on declared bounds. Assuming `Copy`, `Send`, or a layout property not in the bounds is Severity 0.
+6. Recursive monomorphization must terminate within the declared budget; runaway instantiation is Severity 1.
+7. Auto-trait derivation is part of the TCB. A structurally-derived `Send` over a type containing a raw device pointer is Severity 0.
+
+---
+
+## 69.20 ABI and binary compatibility
+
+TTH-020 applies verbatim. CEP&T additions:
+
+* Every exported symbol carries an ABI identity (family, version, target triple, data layout, calling convention, required features, runtime requirements) in the ABI manifest.
+* Internal vtable layout, closure layout, generic instantiation identity, and async state-machine layout are **not** stable ABI. Exposing them is Severity 0.
+* Kernel modules and plugins declare host ABI version and negotiate at init. Symbol resolution success is not compatibility (TTH-020-INV-025).
+* ABI manifests are golden-tested; any change to a stable layout, symbol, or calling convention without a version bump is Severity 0.
+* LTO must not alter externally guaranteed ABI, effects, cleanup ordering, or atomic semantics.
+
+---
+
+## 69.21 The Tether gap: what the compiler will never prove
+
+Tether does not analyze, prevent, or warn about:
+
+1. Cache-line false sharing.
+2. Branch misprediction.
+3. Execution-port contention and uop scheduling.
+4. Dependency-chain length / ILP starvation.
+5. TLB pressure, memory bandwidth saturation, NUMA distance.
+6. Pointer chasing hidden behind a safe, verified abstraction.
+7. Algorithmic constant factors.
+8. Register spills (LLVM's decision, not Tether's).
+9. Vectorization failure.
+10. Microarchitectural side channels.
+
+**Therefore Chapters 52, 53, 63, and 64 apply to `.tth` with full force.** A formally verified red-black tree traversed in a hot loop is a Severity 0 defect. The proof is correct; the layout is not.
+
+Tether's frontend owns semantics; **LLVM owns optimization**. Tether must not grow a competing optimizer, and CEP&T must not assume that "zero-cost abstraction" means "optimal machine code". Inspect the disassembly. Read the PMCs. Every time.
+
+---
+
+## 69.22 CEP&T comment schema
+
+In addition to the standard CEP fields (`WHAT/WHY/CLASS/STATUS/FAILURE/ASSUMES/COST/EVIDENCE/SECURITY/OPTIMAL/OPTPROOF`), `.tth` code requires:
+
+```rust
+// CEP:TTH-EFFECTS:      attribute-identical effect set
+// CEP:TTH-CONTEXT:      attribute-identical context set
+// CEP:TTH-CONTRACT:     profile + obligations discharged + assume count
+// CEP:TTH-PROOF:        .ttp bundle / checker / solver versions
+// CEP:TTH-UNSAFE:       category + contract ID, or `none`
+// CEP:TTH-MEM:          storage classes + named capacities + domains
+// CEP:TTH-STACK:        budget / worst-case / margin
+// CEP:TTH-OWN:          ownership + lifetime summary for non-trivial flows
+// CEP:TTH-DMA:          ownership transitions + coherency ops, or `none`
+// CEP:TTH-PANIC:        `none (proven)` | policy
+// CEP:TTH-ABI:          exported ABI identity, or `internal`
+// CEP:TTH-DISPATCH:     static | monomorphized | indirect(measured)
+```
+
+**Full CEP&T-0 example:**
+
+```rust
+// CEP:FILE: hot/decode/opcode.tth
+// CEP:ID: HOT-t07
+// CEP:WHAT: Decodes a 7-bit opcode into a fixed descriptor via a flat table.
+// CEP:WHY: One indexed load + one bounds branch. Rejected: nested match
+//          (measured branch-tree, 3 mispredicts/1k on a78, artifact dec-04).
+// CEP:CLASS: CEP&T-0
+// CEP:STATUS: complete
+// CEP:FAILURE: Err(BadOpcode) for opcode >= OPCODE_TABLE_LEN. No alloc, no panic.
+// CEP:ASSUMES: OPCODE_TABLE_LEN == 128; static_assert-equivalent below.
+// CEP:COST: 3 cycles expected / 9 worst (L1 miss) on arm64-a78 @ 2.1 GHz sustained.
+// CEP:EVIDENCE: bench CEP-TTH-0019, asm a41c9e2, PMC perf-0019.
+// CEP:SECURITY: opcode is untrusted; bounds checked at the airlock and here.
+// CEP:OPTIMAL: target-optimal
+// CEP:OPTPROOF: 1 load + 1 predictable branch; matches required-work lower bound.
+// CEP:CODEGEN-UOPS: 2 uops steady state; no spills.
+// CEP:CODEGEN-PORTS: load on P2/3, branch on P6; no contention.
+// CEP:TTH-EFFECTS: #[effects()]
+// CEP:TTH-CONTEXT: #[contexts(task, interrupt, nmi, async_poll)]
+// CEP:TTH-CONTRACT: prove; 3/3 discharged; 0 assume.
+// CEP:TTH-PROOF: proofs/decode.ttp (cvc5 → Alethe → Carcara, 0 holes).
+// CEP:TTH-UNSAFE: none
+// CEP:TTH-MEM: static OPCODE_TABLE in .rodata; no stack, no region, no heap.
+// CEP:TTH-STACK: 0 B (leaf, no locals address-taken).
+// CEP:TTH-PANIC: none (proven: index bounded by requires + guard).
+// CEP:TTH-DISPATCH: static
+// CEP:TTH-ABI: internal
+#[effects()]
+#[contexts(task, interrupt, nmi, async_poll)]
+#[requires(opcode < OPCODE_TABLE_LEN)]
+#[ensures(result.is_ok() || result == Err(DecodeError::BadOpcode))]
+pub fn decode_opcode(opcode: u8) -> Result<OpcodeInfo, DecodeError> {
+    if (opcode >= OPCODE_TABLE_LEN) {
+        return Err(DecodeError::BadOpcode);
+    }
+    let index: usize = opcode.lossless_cast::<usize>();
+    return Ok(copy(OPCODE_TABLE[index]));
+}
+```
+
+---
+
+## 69.23 Lint rule catalog
+
+Each rule below is a key in `.cep/cep_lint.json` and must have a `### Rule` heading here (Ch. 50.3 DOC-SYNC contract).
+
+### Rule CEP-LINT-TTH-DIALECT
+**Severity 1. Sections: 69.2. Check: `tether_dialect_policy`.**
+Rejects non-canonical forms: `@` attributes, trailing `effects {}`, `drop(x)` without `move`, non-turbofish lifetime args, `&x` in expression position, compound assignment, overloaded operators in CEP&T-0. Requires `.cep/tether_dialect.json`.
+Parameters: `dialect_path`, `rejected_patterns`.
+
+### Rule CEP-LINT-TTH-TYPE-ANNOT
+**Severity 1. Sections: 69.6, TTH-003 §2.1. Check: `tether_decl_policy`.**
+Every `let`/`var`/`const`/`static`/param/return/struct field must carry an explicit type. `_` placeholders and omitted generic args are violations.
+Parameters: `decl_keywords`, `placeholder_token`.
+
+### Rule CEP-LINT-TTH-LITERAL-SUFFIX
+**Severity 1. Sections: 69.6, TTH-002 §5. Check: `numeric_literal_policy` (suffix mode).**
+Every numeric literal must carry a Tether type suffix. Unsuffixed literals in `.tth` are violations regardless of context.
+Parameters: `suffixes`, `exempt_contexts` (none by default).
+
+### Rule CEP-LINT-TTH-EFFECTS-DECL
+**Severity 0. Sections: 69.12, TTH-007-INV-001. Check: `tether_fn_attr_policy`.**
+Every `fn` (including trait methods, `extern` declarations, and `impl` methods) must carry `#[effects(...)]`. Missing declaration is Severity 0.
+Parameters: `required_attrs`.
+
+### Rule CEP-LINT-TTH-CONTEXT-DECL
+**Severity 0. Sections: 69.12, TTH-007 §8. Check: `tether_fn_attr_policy`.**
+Every `fn` must carry `#[contexts(...)]`. Implicit task-only default is rejected.
+Parameters: `required_attrs`, `allowed_contexts`.
+
+### Rule CEP-LINT-TTH-EFFECT-COMMENT
+**Severity 1. Sections: 69.22. Check: `attr_comment_agreement`.**
+`CEP:TTH-EFFECTS` and `CEP:TTH-CONTEXT` must textually match the actual attributes. Drift is a Law 8 defect.
+Parameters: `field_attr_pairs`.
+
+### Rule CEP-LINT-TTH-HOT-ALLOC
+**Severity 0. Sections: 69.10, TTH-007 §13. Check: `banned_token_policy` (class-scoped).**
+In CEP&T-0: `Heap`, `allocate_value`, `allocate_layout`, `Box`, `Vec`, `String`, `Rc`, `Arc`, `format!`, `print!`, `std::` paths, and any `allocation(...)`/`deallocation(...)` effect.
+Parameters: `applies_to_classes`, `tokens`, `effect_bans`.
+
+### Rule CEP-LINT-TTH-HOT-DYN
+**Severity 0. Sections: 69.19. Check: `banned_token_policy`.**
+`dyn ` in any type position within CEP&T-0.
+Parameters: `applies_to_classes`, `tokens`.
+
+### Rule CEP-LINT-TTH-HOT-PANIC
+**Severity 0. Sections: 69.14. Check: `banned_token_policy`.**
+`panic!`, `unwrap`, `expect`, `todo!`, `unimplemented!`, `unreachable!` without a discharged proof reference, and `unwind` panic policy in CEP&T-0.
+Parameters: `tokens`, `proof_suppression_field`.
+
+### Rule CEP-LINT-TTH-ATOMIC-ORDER
+**Severity 0. Sections: 69.13, TTH-008 §4.1. Check: `call_arg_policy`.**
+Every atomic op must pass an explicit `Ordering::` argument. Invalid ordering combinations are flagged.
+Parameters: `atomic_methods`, `ordering_arg_position`, `invalid_pairs`.
+
+### Rule CEP-LINT-TTH-MMIO-RAW
+**Severity 0. Sections: 69.11, TTH-005 §15.4. Check: `type_usage_policy`.**
+Ordinary `&`/`&mut` references to `Device`-domain types, and dereference of `*mut[Device]` outside the `Mmio<T, A>` API.
+Parameters: `device_domains`, `allowed_wrappers`.
+
+### Rule CEP-LINT-TTH-DMA-STATE
+**Severity 0. Sections: 69.11, TTH-005 §16. Check: `ownership_state_policy`.**
+CPU access to a `DmaBuffer` in `DeviceOwned` state; missing `sync_for_*` on non-coherent domains; reclamation before `complete()`.
+Parameters: `state_types`, `transition_methods`, `coherency_methods`.
+
+### Rule CEP-LINT-TTH-MUSTCONSUME
+**Severity 0. Sections: 69.9. Check: `resource_flow_policy`.**
+`MustConsume` values reaching scope exit, error-propagation paths, or overwrite without `move`/`drop`/`defer`/consuming call.
+Parameters: `capability_name`, `terminal_ops`.
+
+### Rule CEP-LINT-TTH-DROP-MOVE
+**Severity 1. Sections: 69.2 C-05. Check: `call_arg_policy`.**
+`drop(...)` argument must be a `move` expression.
+Parameters: `fn_name`, `required_arg_form`.
+
+### Rule CEP-LINT-TTH-BORROW-EXPLICIT
+**Severity 1. Sections: 69.8. Check: `flat_code_regex`.**
+Reference formation must use `borrow::<'a>` / `borrow_mut::<'a>` / `reborrow*::<'a>`; `&`/`&mut` in expression position is rejected.
+Parameters: `pattern`, `type_position_exemption`.
+
+### Rule CEP-LINT-TTH-ASSUME
+**Severity 0. Sections: 69.15. Check: `attribute_presence_policy`.**
+`assume` / `#[assume(...)]` in CEP&T-0 is banned outright; elsewhere requires waiver ID + TCB manifest entry.
+Parameters: `banned_classes`, `waiver_field`.
+
+### Rule CEP-LINT-TTH-PROOF-STATUS
+**Severity 0. Sections: 69.15, Ch. 54.3, 65.7. Check: `proof_manifest_policy`.**
+`CEP:TTH-CONTRACT` must state profile and counts; `proven` claims require a `.ttp` artifact with zero holes and zero `sorry`. Any mismatch is an Integrity Breach.
+Parameters: `manifest_glob`, `forbidden_markers`, `required_checkers`.
+
+### Rule CEP-LINT-TTH-UNSAFE-CONTRACT
+**Severity 1 (0 if effect/ownership bypass detected). Sections: 69.16. Check: `unsafe_doc_policy`.**
+Every `unsafe` block/`fn`/`impl` requires `# Safety` obligations + `CEP:UNSAFE` + contract ID. `unsafe` inside `#[effects()]` reaching a banned effect escalates to Integrity Breach.
+Parameters: `required_fields`, `contract_id_pattern`, `escalation_patterns`.
+
+### Rule CEP-LINT-TTH-CAPACITY-MAGIC
+**Severity 0. Sections: 69.10, Ch. 11. Check: `const_generic_policy`.**
+Const-generic capacities, `stack let` sizes, `#[repr(align(N))]`, and array lengths must reference named budget constants.
+Parameters: `exempt_values` (0, 1), `named_const_pattern`.
+
+### Rule CEP-LINT-TTH-FFI-LAYOUT
+**Severity 0. Sections: 69.17. Check: `ffi_boundary_policy`.**
+Every `extern` block type and exported parameter/return type must be `#[repr(C)]`/`#[repr(transparent)]` or an opaque handle; every exported fn must be `extern "C"` with a stable symbol; no unwinding.
+Parameters: `abi_strings`, `repr_attrs`, `banned_by_value_types`.
+
+### Rule CEP-LINT-TTH-NO-STD
+**Severity 0. Sections: 69.3. Check: `crate_attr_policy`.**
+CEP&T-0 crates must declare `#![no_std]` and a runtime profile; transitive `std` linkage is rejected via the dependency manifest.
+Parameters: `required_crate_attrs`, `manifest_profile_key`.
+
+### Rule CEP-LINT-TTH-TARGET-ISOLATION
+**Severity 0. Sections: 69.4, Ch. 38.30. Check: `path_attr_policy`.**
+`#[cfg(target_arch = ...)]`, `asm!`, and intrinsic paths outside `target/`.
+Parameters: `allowed_paths`, `attrs`, `tokens`.
+
+### Rule CEP-LINT-TTH-GENERATED
+**Severity 1. Sections: 69.18, Ch. 32.7. Check: `generated_header_policy`.**
+Files under `generated/` require generator identity, deterministic-output golden test, and emitted CEP comments.
+Parameters: `generated_paths`, `required_header_fields`.
+
+---
+
+## 69.24 Extermination examples
+
+**1 — The verified pointer chase**
+```rust
+// Lean-proven memory-safe and terminating.
+scope<'a> { let n: &'a Node = borrow::<'a>(head); /* follow n.next … */ }
+```
+```text
+EXTERMINATE
+Reason: Heap-linked node traversal. Proof establishes safety, not locality;
+        one L1 miss per node. Verified ≠ fast.
+Rule: CEP&CC 69.21 / 63.2.2
+Action: Flat arena array + u32 indices. Re-discharge the proof against the new layout.
+```
+
+**2 — Effect laundering through unsafe (Integrity Breach)**
+```rust
+#[effects()]
+#[contexts(interrupt)]
+pub fn isr() { unsafe { log_allocating(); } }
+```
+```text
+EXTERMINATE (INTEGRITY BREACH)
+Reason: `unsafe` used to hide allocation + I/O from the effect system inside an ISR.
+Rule: CEP&CC 69.1 c1 / 69.16 / 65.7
+Action: Revert. Ban developer. Notify maintainers. Falsified effect containment.
+```
+
+**3 — Unbounded region capacity**
+```rust
+let r: Region<4096_usize> = Region::create()?;
+```
+```text
+EXTERMINATE
+Reason: Magic capacity in a CEP&T-0 path; no budget linkage, no overflow policy.
+Rule: CEP&CC 69.10 / 11.1 / 39.1.2
+Action: Region<'r, ISR_ARENA_BYTES> with a budget entry and evidence ID.
+```
+
+**4 — MMIO as ordinary memory**
+```rust
+let status: u32 = unsafe { *(0xFFFF_0000 as *const u32) };
+```
+```text
+EXTERMINATE
+Reason: Integer→pointer with no provenance; device memory read as RAM;
+        compiler may cache, merge, or reorder the access. Hardware deadlock.
+Rule: CEP&CC 69.11 / TTH-005 §13.3, §15.4
+Action: Mmio<DeviceRegisters, ReadWrite> + read_volatile.
+```
+
+**5 — DMA timeout treated as completion**
+```rust
+if (poll_timeout()) { let b: DmaBuffer<D,u8> = sub.assume_done(); }
+```
+```text
+EXTERMINATE
+Reason: Timeout does not prove the device stopped writing. Reclaiming CPU
+        ownership here is a use-after-free by hardware.
+Rule: CEP&CC 69.11 / TTH-005 §16.4
+Action: Hardware-confirmed completion or documented cancellation protocol.
+```
+
+**6 — `assume` in a hot path**
+```rust
+#[effects()]
+fn sum(xs: &[u64]) -> u64 { assume(xs.len() <= 1024_usize); /* … */ }
+```
+```text
+EXTERMINATE
+Reason: Unproven assumption presented as a discharged obligation in CEP&T-0.
+Rule: CEP&CC 69.15 r5 / TTH-RULE-004
+Action: Prove the bound at the airlock, or downgrade the module and record the gap.
+```
+
+**7 — Ignored `Result`**
+```rust
+validate_packet(data);
+decode_fast(data);
+```
+```text
+EXTERMINATE
+Reason: Validation result discarded; trust boundary bypassed.
+Rule: CEP&CC 69.14 r1 / 66.4 / TTH-ERR-INV-016
+Action: `let ok: ValidatedPacket = validate_packet(data)?;` then decode `ok`.
+```
+
+**8 — Drop performing I/O**
+```rust
+impl Drop for FileHandle { fn destroy(self: Self) effects { io_write(Fs) } { flush(); } }
+```
+```text
+EXTERMINATE
+Reason: Hidden blocking I/O at every scope exit, including error and panic paths.
+Rule: CEP&CC 69.9 / TTH-007 §10.2
+Action: Explicit fallible `close()?` before `drop(move h)`.
+```
+
+**9 — Cross-allocator free**
+```rust
+let p: *mut RustEngine = rust_engine_create();
+kernel_heap.deallocate_raw(p);
+```
+```text
+EXTERMINATE
+Reason: Rust-owned allocation released through the Tether kernel heap.
+Rule: CEP&CC 69.17 r5 / TTH-012 §9
+Action: `rust_engine_destroy(p)`.
+```
+
+**10 — Solver timeout marked proven (Integrity Breach)**
+```json
+{ "obligation": "len_bound", "solver": "z3", "result": "timeout", "status": "proven" }
+```
+```text
+EXTERMINATE (INTEGRITY BREACH)
+Reason: Timeout is UNPROVEN, never PROVEN. Falsified verification manifest.
+Rule: CEP&CC 69.15 r8 / 54.5.2 / 65.7
+Action: Revert. Ban developer. Invalidate every artifact reusing that verdict.
+```
+
+**11 — `SeqCst` everywhere in a hot loop**
+```rust
+counter.fetch_add(1_u64, Ordering::SeqCst);   // per element
+```
+```text
+EXTERMINATE
+Reason: Unjustified strongest ordering in CEP&T-0; full barrier per element,
+        measured 11x regression vs per-thread accumulation.
+Rule: CEP&CC 69.13 r1 / 8.43 / 63.4
+Action: Thread-local accumulator, single Relaxed publish, or justify with PMCs.
+```
+
+**12 — Target check in generic hot code**
+```rust
+if (cfg!(target_arch = "aarch64")) { arm_barrier(); } else { x86_barrier(); }
+```
+```text
+EXTERMINATE
+Reason: Target branch in generic hot code; defeats target-hook isolation and
+        makes the cost model target-contaminated.
+Rule: CEP&CC 69.4 r3 / 38.30
+Action: `target::barrier()` behind a versioned target hook.
+```
+
+**13 — `dyn` in the dispatch loop**
+```rust
+let h: &'a dyn Handler = pick(state);
+h.handle(move pkt);
+```
+```text
+EXTERMINATE
+Reason: Indirect call + vtable load in CEP&T-0 dispatch. Kills inlining and
+        branch prediction.
+Rule: CEP&CC 69.19 r2 / 63.6.4 / 64.4.1
+Action: `enum` + exhaustive `match`, or monomorphized generic.
+```
+
+**14 — Zeroed bytes treated as an initialized enum**
+```rust
+let b: Owned<Block<Uninitialized>, Static> = alloc_zeroed()?;
+let s: State = unsafe { b.assume_typed::<State>() };
+```
+```text
+EXTERMINATE
+Reason: Zero is not a valid discriminant of `State`. Zeroing ≠ initialization.
+Rule: CEP&CC 69.10 r4 / TTH-005 §10.8
+Action: Explicit `initialize::<State>(State::Idle)`.
+```
+
+---
+
+## 69.25 CEP&T review checklist
+
+**Dialect & topology**
+- [ ] `.cep/tether_dialect.json` pinned; no rejected forms present.
+- [ ] One class per file; hot/cold/target/ffi/generated separated; size limits met.
+- [ ] No junk-drawer names; no target logic outside `target/`.
+
+**Types & literals**
+- [ ] Every declaration typed; every literal suffixed; every generic arg explicit.
+- [ ] Address/handle quantities are newtypes, not aliases or bare integers.
+- [ ] All conversions named and classified; no silent narrowing or promotion.
+- [ ] All capacities/alignments are named budget constants.
+
+**Ownership & resources**
+- [ ] `copy`/`move`/`borrow`/`reborrow`/`end_borrow` explicit; scopes declared.
+- [ ] No parent use during child reborrow; no last-use reliance.
+- [ ] Every `MustConsume` discharged on every path including `?`.
+- [ ] `drop(move x)`; fallible release separate; `Drop` bounded and effect-declared.
+
+**Memory & hardware**
+- [ ] Storage class explicit; no heap after init in CEP&T-0.
+- [ ] Storage vs. object distinction respected; no zero-as-init.
+- [ ] MMIO through `Mmio<T,A>` only; DMA state machine honored; cache ops present.
+- [ ] Provenance established for every non-allocation pointer.
+
+**Effects & contexts**
+- [ ] `#[effects]` + `#[contexts]` on every fn, matching the comments.
+- [ ] Transitive closure clean: no hidden alloc/block/suspend/IO/dtor cost.
+- [ ] ISR/NMI paths provably allocation- and block-free.
+
+**Concurrency**
+- [ ] Explicit, valid orderings; no unjustified `SeqCst`.
+- [ ] Reclamation protocol proven for every atomic pointer deref.
+- [ ] Lock order documented; no locks in CEP&T-0; false sharing checked with `perf c2c`.
+
+**Failure**
+- [ ] No ignored `Result`; no panic reachable in CEP&T-0.
+- [ ] Panic policy explicit; no unwind across FFI/ISR/NMI.
+- [ ] OOM reportable without allocating.
+
+**Verification**
+- [ ] Profile declared; obligations discharged; zero `assume` in CEP&T-0.
+- [ ] Zero `sorry`/holes; certificates independently checked; statuses truthful.
+- [ ] Machine vs. mathematical integer semantics respected in every model.
+
+**Unsafe & FFI**
+- [ ] Every unsafe site contracted, categorized, and in the TCB manifest.
+- [ ] No unsafe used to bypass ownership/effects/contexts.
+- [ ] `repr(C)` + layout differential tests; ownership + allocator direction documented; callbacks bounded.
+
+**Silicon (non-negotiable)**
+- [ ] Disassembly reviewed; uops, ports, dependency chains, spills, stack documented.
+- [ ] PMCs measured on the target at sustained frequency (Ch. 57.2).
+- [ ] No pointer chasing, no uncoalesced access, no unpredictable branch in hot loops.
+- [ ] `CEP:OPTIMAL` + `CEP:OPTPROOF` present and true.
+
+**Documentation (Ch. 68)**
+- [ ] `CEP:ID` registered; `docs/functions/<DOMAIN>/<ID>.md` exists.
+- [ ] Tier 1 (beginner) and Tier 2 (silicon reality) both present and non-vague.
+- [ ] Silent Failure Checklist answers fallbacks, truncation, wrapping, error codes.
+
+---
+
+## 69.26 Final CEP&T clause
+
+> Tether is the shield. It is not the sword.
+>
+> The borrow checker will stop your use-after-free.
+> The effect system will stop your hidden allocation.
+> The context checker will stop your ISR deadlock.
+> The prover will stop your invalid state transition.
+> The ownership model will stop your DMA race.
+>
+> **None of them will stop your cache miss.**
+> **None of them will stop your branch misprediction.**
+> **None of them will stop your port contention.**
+> **None of them will stop your pointer chase.**
+> **None of them will stop you from writing a verified, memory-safe, allocation-free, race-free, formally proven piece of slow code.**
+
+Tether moved the failure surface from *memory* to *microarchitecture*. That is progress, and it is a trap: the code now looks correct, compiles clean, and proves out, so nobody looks at the disassembly.
+
+Look at the disassembly.
+
+Prove it safe with Tether. Prove it fast with PMCs. Document both tiers. Or do not claim it is compliant.

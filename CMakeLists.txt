@@ -133,6 +133,12 @@ add_executable(tether_conformance_tests
     tests/conformance/conformance_main.cpp)
 target_compile_options(tether_conformance_tests PRIVATE -UNDEBUG)
 target_link_libraries(tether_conformance_tests PRIVATE tether_lib)
+# The conformance suite drives the full pipeline through Invocation::run_source,
+# so it needs the LLVM libraries exactly like the codegen and TIR unit tests,
+# plus the on-disk golden fixture directory baked in at configure time.
+set_target_properties(tether_conformance_tests PROPERTIES LINK_LIBRARIES "tether_lib;${TETHER_LLVM_LIBS}")
+target_compile_definitions(tether_conformance_tests PRIVATE
+    TETHER_GOLDEN_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/fixtures")
 
 add_test(NAME conformance COMMAND tether_conformance_tests)
 

@@ -1,0 +1,26 @@
+// CEP:FILE: tests/golden/fixtures/hello.tth
+// CEP:WHAT: Golden source fixture: two functions with parameters, checked add, let mut with assignment, an if/else join value, a three-arm match, and an explicit return.
+// CEP:CLASS: CC
+// CEP:STATUS: complete
+
+fn add(a: u32, b: u32) -> u32 effects { panic } {
+    let sum: u32 = a + b;
+    return sum;
+}
+
+fn main() -> u32 effects { panic } {
+    let mut total: u32 = add(1_u32, 2_u32);
+    if (total < 10_u32) {
+        total = add(total, 10_u32);
+    } else {
+        total = add(total, 20_u32);
+    }
+    let picked: u32 = if (total < 100_u32) { total } else { 99_u32 };
+    let mut label: u32 = 0_u32;
+    match picked {
+        1_u32 => { label = 10_u32; }
+        2_u32 => { label = 20_u32; }
+        _ => { label = 30_u32; }
+    }
+    return add(picked, label);
+}

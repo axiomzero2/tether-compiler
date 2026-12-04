@@ -336,7 +336,11 @@ auto walk_expr(BorrowState& state, const ast::Expr& expr, WalkMode mode) noexcep
         return;
     }
     switch (expr.kind) {
-    case ast::NodeKind::expr_ident: {
+    // The parser emits every bare or qualified source name as expr_path; hand-built
+    // ASTs use expr_ident. Both denote the same binding place, so both share this
+    // read/move effect (TTH-004 section 9.1).
+    case ast::NodeKind::expr_ident:
+    case ast::NodeKind::expr_path: {
         const std::uint32_t slot_id = find_slot(state, expr.name_id);
         if (slot_id != kNoSlot) {
             if (mode == kModeMove) {
@@ -425,8 +429,11 @@ auto walk_expr(BorrowState& state, const ast::Expr& expr, WalkMode mode) noexcep
         break;
     }
     case ast::NodeKind::expr_return: {
-        if (expr.lhs != nullptr) {
-            walk_expr(state, *expr.lhs, kModeRead);
+        // Return values ride lhs with rhs as fallback, matching the parser's
+        // return form and the TIR lowering convention.
+        const ast::Expr* value = expr.lhs != nullptr ? expr.lhs : expr.rhs;
+        if (value != nullptr) {
+            walk_expr(state, *value, kModeRead);
         }
         state.diverged = true;
         break;
@@ -506,7 +513,10 @@ auto read_place_on(BorrowState& state, const ast::Expr& expr, const core::Source
 // CEP:COST: O(projection depth).
 // CEP:EVIDENCE: place cases of tests/unit/sema/borrow_test.cpp.
 auto resolve_slot_of(BorrowState& state, const ast::Expr& expr) noexcept -> std::uint32_t {
-    if (expr.kind == ast::NodeKind::expr_ident) {
+    // Source-parsed names arrive as expr_path and hand-built names as expr_ident;
+    // a joined multi-segment path id never matches a binding slot, which is the
+    // correct conservative answer for untracked places.
+    if (expr.kind == ast::NodeKind::expr_ident || expr.kind == ast::NodeKind::expr_path) {
         return find_slot(state, expr.name_id);
     }
     if ((expr.kind == ast::NodeKind::expr_field || expr.kind == ast::NodeKind::expr_index)
@@ -922,9 +932,13 @@ auto walk_stmt(BorrowState& state, const ast::Node& statement) noexcept -> void 
             return;
         }
         state.pending_loan = -1;
-        // A moved initializer leaves the binding owned; everything else starts initialized.
-        state.sstate[slot_id] = kStInit;
-        state.pstate[state.slots[slot_id].root_place] = kStInit;
+        // A binding without an initializer stays uninitialized so that later reads
+        // report use_uninitialized (definite initialization, TTH-004 section 9.3);
+        // every initialized binding starts owning its value.
+        if (decl.initializer != nullptr) {
+            state.sstate[slot_id] = kStInit;
+            state.pstate[state.slots[slot_id].root_place] = kStInit;
+        }
         return;
     }
     case ast::NodeKind::defer_stmt: {

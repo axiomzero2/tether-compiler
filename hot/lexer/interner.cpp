@@ -1,12 +1,12 @@
 // CEP:FILE: hot/lexer/interner.cpp
-// CEP:WHAT: The bounded interner over arena-reserved tables, the shared pure lexical tables and decoders (keyword map, suffix map, escape map, UTF-8 sequence decode, identifier classification), the public suffix classification helpers, and the string and char literal scanners whose decoded text feeds that interner.
-// CEP:WHY: CEP-0 hot code forbids heap allocation after reservation, so interner storage is carved from the BumpArena up front; the shared tables and the public suffix_bit_width/suffix_is_signed/suffix_is_floating helpers live beside it and the literal scanners follow, so both hot translation units stay within the per-file bound while sharing one byte-exact definition set.
+// CEP:WHAT: The bounded interner over arena-reserved tables plus the shared pure lexical tables and decoders (keyword map, suffix map, UTF-8 sequence decode, identifier classification) and the public suffix classification helpers. The string and char literal scanners that feed the interner live in lexer_literal.cpp.
+// CEP:WHY: CEP-0 hot code forbids heap allocation after reservation, so interner storage is carved from the BumpArena up front; the shared tables and the public suffix_bit_width/suffix_is_signed/suffix_is_floating helpers live beside it so both hot translation units stay within the per-file bound while sharing one byte-exact definition set.
 // CEP:CLASS: CEP-0
 // CEP:STATUS: complete
-// CEP:FAILURE: reserve returns false when the arena cannot hold the requested tables or the request exceeds k_max_interner_entries; intern returns k_invalid_id and sets exhausted_ when the table or arena is full or the text exceeds k_max_string_bytes; view returns an empty view for unknown ids; the literal scanners emit lex_* diagnostics and the decoders return zero width or false for malformed input so callers always advance; no exception paths exist.
-// CEP:ASSUMES: reserve is called once before first use with the arena that also serves allocation during interning; ids are 1-based so zero means no text; single-threaded use; the five shared detail helpers declared in hot/lexer/lexer.cpp match these definitions token for token.
-// CEP:COST: O(1) expected per intern via FNV-1a hashing with bounded chain walks; O(n) zero-fill at reserve; O(literal bytes) per scanned string or char; pure table scans otherwise; no heap traffic.
-// CEP:EVIDENCE: interner uniqueness, round-trip, and exhaustion cases plus the keyword, escape, string, char, and identifier cases of tests/unit/lexer/lexer_test.cpp.
+// CEP:FAILURE: reserve returns false when the arena cannot hold the requested tables or the request exceeds k_max_interner_entries; intern returns k_invalid_id and sets exhausted_ when the table or arena is full or the text exceeds k_max_string_bytes; view returns an empty view for unknown ids; the decoders return zero width or the end_of_file sentinel for malformed input so callers always advance; no exception paths exist.
+// CEP:ASSUMES: reserve is called once before first use with the arena that also serves allocation during interning; ids are 1-based so zero means no text; single-threaded use; the shared detail helpers declared in hot/lexer/lexer.cpp match these definitions token for token.
+// CEP:COST: O(1) expected per intern via FNV-1a hashing with bounded chain walks; O(n) zero-fill at reserve; pure table scans otherwise; no heap traffic.
+// CEP:EVIDENCE: interner uniqueness, round-trip, and exhaustion cases plus the keyword and identifier cases of tests/unit/lexer/lexer_test.cpp.
 
 #include <cstddef>
 #include <cstdint>
@@ -159,9 +159,6 @@ constexpr std::uint8_t kUtf8LeadTwoMin = 0xC2U, kUtf8LeadThreeMin = 0xE0U, kUtf8
 constexpr std::uint8_t kUtf8MaskTwo = 0x1FU, kUtf8MaskThree = 0x0FU, kUtf8MaskFour = 0x07U, kUtf8MaskCont = 0x3FU;
 constexpr std::uint32_t kUtf8Shift = 6U;
 constexpr std::uint32_t kUtf8SurrogateMin = 0xD800U, kUtf8SurrogateMax = 0xDFFFU;
-constexpr std::size_t kEscapeCount = 7U;
-constexpr char kEscapeNames[kEscapeCount] = {'n', 't', 'r', '\\', '"', '\'', '0'};
-constexpr char kEscapeValues[kEscapeCount] = {'\n', '\t', '\r', '\\', '"', '\'', '\0'};
 
 constexpr KeywordEntry kKeywords[] = {
     {"fn", TokenKind::keyword_fn, false}, {"let", TokenKind::keyword_let, false}, {"const", TokenKind::keyword_const, false},
@@ -198,20 +195,6 @@ auto lookup_keyword(const std::string_view text, bool& reserved) noexcept -> Tok
 
 auto is_ident_start(const char c) noexcept -> bool { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; }
 auto is_ident_continue(const char c) noexcept -> bool { return is_ident_start(c) || (c >= '0' && c <= '9'); }
-
-// CEP:WHAT: maps one escape follower character to its decoded byte value.
-// CEP:WHY: string and char literals share one escape decoder so both scanning passes agree on width and value (TTH-002 section 5.6).
-// CEP:STATUS: complete
-// CEP:FAILURE: unsupported followers return false and leave decoded untouched; the caller emits lex_bad_escape.
-// CEP:ASSUMES: the follower byte is inside the source bounds (callers check before calling).
-// CEP:COST: O(1) scan of at most kEscapeCount entries.
-// CEP:EVIDENCE: string escape and char escape cases of tests/unit/lexer/lexer_test.cpp.
-auto escape_value(const char follower, char& decoded) noexcept -> bool {
-    for (std::size_t i = 0U; i < kEscapeCount; i += 1U) {
-        if (kEscapeNames[i] == follower) { decoded = kEscapeValues[i]; return true; }
-    }
-    return false;
-}
 
 // CEP:ID: LEXER-102
 // CEP:WHAT: measures one UTF-8 sequence at an offset, rejecting overlong leads, stray continuation bytes, truncated sequences, and surrogate encodings, and writes the decoded scalar value.
@@ -256,153 +239,4 @@ auto suffix_is_floating(const LiteralSuffix suffix) noexcept -> bool {
     return static_cast<std::size_t>(suffix) < detail::kSuffixIdCount ? detail::kSuffixFloatingById[static_cast<std::size_t>(suffix)] : false;
 }
 
-// CEP:ID: LEXER-106
-// CEP:WHAT: scans a double-quoted string literal, decoding the supported escapes and copying UTF-8 bytes verbatim, then interns the decoded value bytes in two bounded passes.
-// CEP:WHY: string values must reach the parser as interned decoded bytes with exact ranges, and capacity breaches must be reported rather than truncated silently (TTH-002 sections 5.5 and 5.6).
-// CEP:STATUS: complete
-// CEP:FAILURE: an unterminated string at end of input, carriage return, or line feed emits lex_unterminated_string; unsupported escapes emit lex_bad_escape; decoded content beyond k_max_string_bytes, arena exhaustion, or interner exhaustion emits driver_capacity_exceeded.
-// CEP:ASSUMES: the current byte is an opening double quote; string content contains no raw line breaks so cursor columns stay exact.
-// CEP:COST: O(literal bytes) across two passes; the decode buffer is arena-reserved once per string.
-// CEP:EVIDENCE: string escape, UTF-8, unterminated, and capacity cases of tests/unit/lexer/lexer_test.cpp.
-auto Lexer::lex_string(tether::core::BumpArena& arena) noexcept -> Token {
-    const Cursor start = cursor_;
-    advance();
-    const Cursor content = cursor_;
-    std::size_t count = 0U;
-    bool terminated = false;
-    bool over_limit = false;
-    while (cursor_.offset < cursor_.size) {
-        const char c = peek();
-        if (c == '"') { terminated = true; advance(); break; }
-        if (c == '\n' || c == '\r') { break; }
-        if (c == '\\') {
-            if (cursor_.offset + 1U >= cursor_.size) { advance(); break; }
-            const Cursor at_escape = cursor_;
-            char decoded = '\0';
-            const bool valid = detail::escape_value(cursor_.data[cursor_.offset + 1U], decoded);
-            advance(); advance();
-            if (!valid) { emit(tether::core::DiagId::lex_bad_escape, at_escape); }
-            else if (count < tether::core::k_max_string_bytes) { count += 1U; }
-            else if (!over_limit) { over_limit = true; emit(tether::core::DiagId::driver_capacity_exceeded, content); }
-            continue;
-        }
-        std::uint32_t scalar = 0U;
-        const std::size_t seq = detail::decode_utf8_sequence(cursor_.data, cursor_.size, cursor_.offset, scalar);
-        if (seq == 0U) { const Cursor at = cursor_; advance(); emit(tether::core::DiagId::lex_unknown_character, at); continue; }
-        for (std::size_t i = 0U; i < seq; i += 1U) { advance(); }
-        if (count + seq <= tether::core::k_max_string_bytes) { count += seq; }
-        else if (!over_limit) { over_limit = true; emit(tether::core::DiagId::driver_capacity_exceeded, content); }
-    }
-    const Cursor end = cursor_;
-    std::uint32_t text_id = 0U;
-    if (count > 0U) {
-        char* buffer = static_cast<char*>(arena.allocate(count, 1U));
-        if (buffer == nullptr) { emit(tether::core::DiagId::driver_capacity_exceeded, start); }
-        else {
-            cursor_ = content;
-            std::size_t written = 0U;
-            while (written < count && cursor_.offset < end.offset) {
-                if (peek() == '\\') {
-                    char decoded = '\0';
-                    const bool valid = detail::escape_value(cursor_.data[cursor_.offset + 1U], decoded);
-                    advance(); advance();
-                    if (valid && written < count) { buffer[written] = decoded; written += 1U; }
-                    continue;
-                }
-                std::uint32_t scalar = 0U;
-                const std::size_t seq = detail::decode_utf8_sequence(cursor_.data, cursor_.size, cursor_.offset, scalar);
-                if (seq == 0U) { advance(); continue; }
-                for (std::size_t i = 0U; i < seq && written < count; i += 1U) { buffer[written] = cursor_.data[cursor_.offset + i]; written += 1U; }
-                for (std::size_t i = 0U; i < seq; i += 1U) { advance(); }
-            }
-            cursor_ = end;
-            text_id = interner_->intern(std::string_view{buffer, written}, arena);
-            if (text_id == Interner::k_invalid_id) { text_id = 0U; emit(tether::core::DiagId::driver_capacity_exceeded, start); }
-        }
-    }
-    if (!terminated) { emit(tether::core::DiagId::lex_unterminated_string, start); }
-    Token token = make_token(TokenKind::string_literal, start);
-    token.text_id = text_id;
-    return token;
 }
-
-// CEP:ID: LEXER-107
-// CEP:WHAT: scans every token introduced by a single quote: char literals with escapes or one UTF-8 scalar, and lifetime quotes whose interned name follows the quote.
-// CEP:WHY: the quote character is ambiguous between char literals and lifetimes, so the scanner decides by content shape: one content character followed by a closing quote is a char, any other identifier-shaped content is a lifetime (TTH-002 sections 5.4 and 13.15).
-// CEP:STATUS: complete
-// CEP:FAILURE: an empty or multi-character char body emits lex_bad_escape; a char or escape missing its closing quote before a line break or end of input emits lex_unterminated_string; unsupported escapes emit lex_bad_escape; lifetime names beyond k_max_ident_bytes or interner exhaustion emit driver_capacity_exceeded.
-// CEP:ASSUMES: the current byte is a single quote; char content contains no raw line breaks.
-// CEP:COST: O(content bytes) with one bounded interner walk for lifetimes.
-// CEP:EVIDENCE: char literal, lifetime, and quote-ambiguity cases of tests/unit/lexer/lexer_test.cpp.
-auto Lexer::lex_char_literal(tether::core::BumpArena& arena) noexcept -> Token {
-    const Cursor start = cursor_;
-    advance();
-    if (cursor_.offset >= cursor_.size || peek() == '\n' || peek() == '\r') {
-        emit(tether::core::DiagId::lex_unterminated_string, start);
-        return make_token(TokenKind::char_literal, start);
-    }
-    const char c = peek();
-    if (c == '\'') {
-        advance();
-        emit(tether::core::DiagId::lex_bad_escape, start);
-        return make_token(TokenKind::char_literal, start);
-    }
-    if (c == '\\') {
-        const Cursor at_escape = cursor_;
-        const bool bounded = cursor_.offset + 1U < cursor_.size;
-        char decoded = '\0';
-        const bool valid = bounded && detail::escape_value(cursor_.data[cursor_.offset + 1U], decoded);
-        advance();
-        if (bounded) { advance(); }
-        if (bounded && !valid) { emit(tether::core::DiagId::lex_bad_escape, at_escape); }
-        if (cursor_.offset >= cursor_.size || peek() != '\'') { emit(tether::core::DiagId::lex_unterminated_string, start); }
-        else { advance(); }
-        Token token = make_token(TokenKind::char_literal, start);
-        token.char_value = valid ? static_cast<std::uint32_t>(static_cast<unsigned char>(decoded)) : 0U;
-        return token;
-    }
-    if (detail::is_ident_start(c)) {
-        const Cursor content = cursor_;
-        while (detail::is_ident_continue(peek())) { advance(); }
-        std::size_t length = cursor_.offset - content.offset;
-        if (length > tether::core::k_max_ident_bytes) { length = tether::core::k_max_ident_bytes; emit(tether::core::DiagId::driver_capacity_exceeded, start); }
-        if (peek() == '\'' && length == 1U) {
-            advance();
-            Token token = make_token(TokenKind::char_literal, start);
-            token.char_value = static_cast<std::uint32_t>(static_cast<unsigned char>(cursor_.data[content.offset]));
-            return token;
-        }
-        if (peek() == '\'') {
-            advance();
-            emit(tether::core::DiagId::lex_bad_escape, start);
-            return make_token(TokenKind::char_literal, start);
-        }
-        // Lifetime text interns with its leading quote so identifiers like `f`
-        // never share an id with the lifetime vocabulary (TTH-002-OQ-002).
-        char lifetime_buffer[tether::core::k_max_ident_bytes + 1U];
-        lifetime_buffer[0U] = '\'';
-        const std::size_t lifetime_length = length < tether::core::k_max_ident_bytes
-            ? length : tether::core::k_max_ident_bytes;
-        for (std::size_t index = 0U; index < lifetime_length; ++index) {
-            lifetime_buffer[index + 1U] = cursor_.data[content.offset + index];
-        }
-        const std::string_view text{lifetime_buffer, lifetime_length + 1U};
-        Token token = make_token(TokenKind::lifetime_quote, start);
-        token.text_id = interner_->intern(text, arena);
-        if (token.text_id == Interner::k_invalid_id) { token.text_id = 0U; emit(tether::core::DiagId::driver_capacity_exceeded, start); }
-        return token;
-    }
-    std::uint32_t scalar = 0U;
-    const std::size_t seq = detail::decode_utf8_sequence(cursor_.data, cursor_.size, cursor_.offset, scalar);
-    if (seq == 0U) { const Cursor at = cursor_; advance(); emit(tether::core::DiagId::lex_bad_escape, at); }
-    else {
-        for (std::size_t i = 0U; i < seq; i += 1U) { advance(); }
-        if (peek() == '\'') { advance(); } else { emit(tether::core::DiagId::lex_unterminated_string, start); }
-    }
-    Token token = make_token(TokenKind::char_literal, start);
-    token.char_value = scalar;
-    return token;
-}
-
-}
-

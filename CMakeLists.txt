@@ -66,16 +66,24 @@ llvm_map_components_to_libnames(TETHER_LLVM_LIBS
 # Compiler library: hot (CEP-0) and cold (CEP-1) translation units.
 # ---------------------------------------------------------------------------
 add_library(tether_lib STATIC
-    hot/lexer/lexer.cpp
-    hot/lexer/interner.cpp
     hot/parser/parser.cpp
-    hot/parser/parser_decls.cpp
-    hot/parser/parser_expr.cpp
+    hot/parser/parser_closure.cpp
     hot/parser/parser_control.cpp
+    hot/parser/parser_decls.cpp
+    hot/parser/parser_decls_fns.cpp
+    hot/parser/parser_decls_items.cpp
+    hot/parser/parser_decls_types.cpp
+    hot/parser/parser_diag.cpp
+    hot/parser/parser_expr.cpp
+    hot/parser/parser_flow.cpp
+    hot/parser/parser_pattern_fields.cpp
     hot/parser/parser_patterns.cpp
     hot/parser/parser_primary.cpp
     hot/parser/parser_stmt.cpp
     hot/parser/parser_types.cpp
+    hot/lexer/interner.cpp
+    hot/lexer/lexer.cpp
+    hot/lexer/lexer_literal.cpp
     cold/core/diag.cpp
     cold/sema/typecheck.cpp
     cold/sema/typecheck_types.cpp

@@ -38,6 +38,7 @@ constexpr std::uint8_t kWidthU64 = 64U;
 constexpr std::size_t kMaxHexDigits = 16U, kMaxOctalDigits = 22U;
 constexpr std::size_t kMaxBinaryDigits = 64U, kMaxFractionDigits = 19U;
 constexpr std::uint32_t kMaxExponentDigits = 2U;
+constexpr std::size_t k_exponent_peek_ahead = 2U;
 constexpr double kTen = 10.0;
 constexpr std::uint8_t kUtf8ContMin = 0x80U;
 
@@ -115,6 +116,13 @@ auto Lexer::advance() noexcept -> char {
 
 auto Lexer::peek(const std::size_t ahead) const noexcept -> char { return cursor_.offset + ahead < cursor_.size ? cursor_.data[cursor_.offset + ahead] : '\0'; }
 
+// CEP:WHAT: builds a token of the given kind spanning from the captured start cursor to now.
+// CEP:WHY: every token must carry an exact source range built from its captured start cursor.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the token is a plain value with no diagnostic path.
+// CEP:ASSUMES: the start cursor was captured before consuming the token's bytes.
+// CEP:COST: O(1).
+// CEP:EVIDENCE: token-range assertions across tests/unit/lexer/lexer_test.cpp.
 auto Lexer::make_token(const TokenKind kind, const Cursor& start) const noexcept -> Token {
     return Token{kind, LiteralSuffix::none, 0U, 0U, 0.0, 0U, tether::core::SourceRange{
         tether::core::Position{start.line, start.column, static_cast<std::uint32_t>(start.offset)},
@@ -235,7 +243,8 @@ auto Lexer::lex_number(tether::core::BumpArena& arena) noexcept -> Token {
             } else { overflow = true; }
             advance();
         } else if (peek() == '_' && digit_value(peek(1U), base) >= 0) { advance(); }
-        else if (!prefixed && (peek() == 'e' || peek() == 'E') && exponent_follows(peek(1U), peek(2U))) { break; }
+        else if (!prefixed && (peek() == 'e' || peek() == 'E')
+                 && exponent_follows(peek(1U), peek(k_exponent_peek_ahead))) { break; }
         else { break; }
     }
     bool has_fraction = false;
@@ -250,14 +259,16 @@ auto Lexer::lex_number(tether::core::BumpArena& arena) noexcept -> Token {
                 else { overflow = true; }
                 advance();
             } else if (peek() == '_' && is_decimal_digit(peek(1U))) { advance(); }
-            else if ((peek() == 'e' || peek() == 'E') && exponent_follows(peek(1U), peek(2U))) { break; }
+            else if ((peek() == 'e' || peek() == 'E')
+                     && exponent_follows(peek(1U), peek(k_exponent_peek_ahead))) { break; }
             else { break; }
         }
     }
     bool has_exponent = false;
     bool exponent_negative = false;
     std::uint32_t exponent = 0U;
-    if ((has_fraction || !prefixed) && (peek() == 'e' || peek() == 'E') && exponent_follows(peek(1U), peek(2U))) {
+    if ((has_fraction || !prefixed) && (peek() == 'e' || peek() == 'E')
+        && exponent_follows(peek(1U), peek(k_exponent_peek_ahead))) {
         has_exponent = true;
         advance();
         if (peek() == '+') { advance(); } else if (peek() == '-') { exponent_negative = true; advance(); }

@@ -158,6 +158,7 @@ auto diagnostic_severity_name(Severity severity) noexcept -> std::string_view {
     return "error";
 }
 
+// CEP:ID: CORE-100
 // CEP:WHAT: Maps a stage to its canonical lowercase spelling.
 // CEP:WHY: Machine readers key on the stage token.
 // CEP:STATUS: complete

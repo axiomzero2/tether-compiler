@@ -174,6 +174,14 @@ struct LexResult {
     std::uint32_t errors = 0U;
 };
 
+// CEP:WHAT: lexes the corpus once over the shared arena with a fresh interner and counting sink.
+// CEP:WHY: one full lex is the measured unit and the fresh interner is part of the measured cost.
+// CEP:STATUS: complete
+// CEP:FAILURE: reports ok=false when the interner cannot reserve; diagnostics count into errors.
+// CEP:ASSUMES: the arena holds one more interner table; the corpus view outlives the call.
+// CEP:COST: O(corpus bytes) with arena-only allocation.
+// CEP:EVIDENCE: the tokens and errors fields of the summary block.
+// CEP:ID: BENCH-100
 auto lex_once(std::string_view corpus, BumpArena& arena) -> LexResult {
     LexResult result{};
     Interner interner{};

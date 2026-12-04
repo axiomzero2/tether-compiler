@@ -1,6 +1,6 @@
 // CEP:FILE: include/tether/codegen/llvm_emit_internal.hpp
 // CEP:WHAT: Internal emission machinery shared by the codegen translation units: the NameText resolver bridge, the atomic-ordering mapping, the TypeLowerer class over TIR types, and the ModuleBuilder class that assembles the llvm::Module.
-// CEP:WHY: The emitter is split across llvm_emit.cpp (module assembly, join-cell phis, and the public LlvmEmitter API) and llvm_types.cpp (type lowering and instruction lowering); they share one state object and one deterministic helper surface, so the class definitions live in one internal contract the way the type-checker units share typecheck_internal.hpp.
+// CEP:WHY: The emitter is split across llvm_emit.cpp (instruction lowering and the atomic-ordering mapping) and llvm_emit_module.cpp (type lowering, module assembly, join-cell phis, and the public LlvmEmitter API); they share one state object and one deterministic helper surface, so the class definitions live in one internal contract the way the type-checker units share typecheck_internal.hpp.
 // CEP:CLASS: CC
 // CEP:STATUS: complete
 // CEP:FAILURE: none; the header declares contracts only; failures surface as lower_unsupported_construct diagnostics through the emitter sink and false returns from the build steps.
@@ -68,7 +68,7 @@ private:
 };
 
 // Tether atomic ordering byte (monotonic=0 .. seqcst=4) onto LLVM orderings;
-// defined in llvm_types.cpp beside the atomic instruction lowering.
+// defined in llvm_emit.cpp beside the atomic instruction lowering.
 [[nodiscard]] auto atomic_ordering_of(std::uint8_t encoded) noexcept -> llvm::AtomicOrdering;
 
 // CEP:WHAT: Lowers TIR types onto LLVM types: scalars by width, references and pointers onto ptr, aggregates onto declared struct layouts, arrays and byte arrays.

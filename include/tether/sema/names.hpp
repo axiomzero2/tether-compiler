@@ -198,6 +198,13 @@ inline constexpr std::uint32_t kFirstUserNameId = 256U;
     return id >= kTypeU8 && id <= kTypeSelf;
 }
 
+// CEP:WHAT: Maps an unsafe-authority index to its single effect-authority bit.
+// CEP:WHY: unsafe-authority names must normalize to fixed effect bits (TTH-007-OQ-001).
+// CEP:STATUS: complete
+// CEP:FAILURE: returns 0 for the bare authority or any unknown index, contributing no bit.
+// CEP:ASSUMES: authority indexes arrive from the kUnsafeAuthority constants of this header.
+// CEP:COST: O(1).
+// CEP:EVIDENCE: the unsafe-authority cases of tests/unit/sema/typecheck_reserved_test.cpp.
 [[nodiscard]] constexpr auto authority_mask_for(std::uint32_t authority_index) noexcept -> std::uint32_t {
     if (authority_index == kUnsafeAuthorityMemory) {
         return kEffectAuthorityMemoryBit;
@@ -211,6 +218,14 @@ inline constexpr std::uint32_t kFirstUserNameId = 256U;
     return 0U;
 }
 
+// CEP:WHAT: Maps a builtin primitive type name id to its TypeKind.
+// CEP:WHY: typing and borrow checking must agree on one id-to-kind map for builtin names.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns TypeKind::error for ids outside the primitive range; callers reject them.
+// CEP:ASSUMES: the id names a compiler-reserved spelling seeded into the interner by the driver.
+// CEP:COST: O(1) switch dispatch.
+// CEP:EVIDENCE: the builtin-type cases of tests/unit/sema/typecheck_test.cpp.
+// CEP:ID: SEMA-120
 [[nodiscard]] constexpr auto primitive_kind_for(std::uint32_t id) noexcept -> TypeKind {
     switch (id) {
     case kTypeU8: return TypeKind::u8;

@@ -13,6 +13,13 @@
 
 #include "tether/driver/driver.hpp"
 
+// CEP:WHAT: Parses the CLI arguments and maps the driver result to the process exit status.
+// CEP:WHY: driver exit codes become the process exit status only here.
+// CEP:STATUS: complete
+// CEP:FAILURE: a usage parse prints the option summary and returns the parsed error code.
+// CEP:ASSUMES: argv points to the process command line.
+// CEP:COST: constant beyond the pipeline.
+// CEP:EVIDENCE: conformance usage and version cases.
 auto main(int argc, char** argv) -> int {
     const char** first = const_cast<const char**>(argv + 1);
     std::span<const char* const> arguments(first, static_cast<std::size_t>(argc > 0 ? argc - 1 : 0));

@@ -38,6 +38,7 @@ constexpr int k_level_shift = 18;
 constexpr int k_level_additive = 20;
 constexpr int k_level_multiplicative = 22;
 constexpr int k_level_cast = 24;
+constexpr int k_level_step = 2;
 
 auto binary_precedence_for(TokenKind kind) noexcept -> int {
     switch (kind) {
@@ -139,7 +140,7 @@ auto Parser::parse_expression(int min_precedence, bool allow_struct_literal) noe
             if (saw_non_associative) {
                 emit(DiagId::parse_invalid_operator_grouping, at);
                 advance();
-                static_cast<void>(parse_expression(precedence + 2, false));
+                static_cast<void>(parse_expression(precedence + k_level_step, false));
                 Expr* error = make_error_expr();
                 if (error != nullptr) {
                     error->range.begin = left->range.begin;
@@ -183,7 +184,7 @@ auto Parser::parse_expression(int min_precedence, bool allow_struct_literal) noe
             left = range;
             continue;
         }
-        Expr* right = parse_expression(precedence + 2, allow_struct_literal);
+        Expr* right = parse_expression(precedence + k_level_step, allow_struct_literal);
         Expr* binary = make_node<Expr>(NodeKind::expr_binary, at.range);
         if (binary == nullptr || right == nullptr) {
             exit_depth();

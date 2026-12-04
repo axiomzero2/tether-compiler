@@ -17,6 +17,17 @@
 
 namespace tether::sema {
 
+namespace {
+
+// CEP:WHAT: Declared primitive bit widths of the kind groups (TTH-003 section 4).
+// CEP:WHY: Literal range and shift rules read the widths by name, not raw magnitudes.
+constexpr std::uint8_t k_eight_bit_width = 8U;
+constexpr std::uint8_t k_sixteen_bit_width = 16U;
+constexpr std::uint8_t k_thirty_two_bit_width = 32U;
+constexpr std::uint8_t k_sixty_four_bit_width = 64U;
+
+}
+
 // CEP:WHAT: Defines the declared primitive bit widths.
 // CEP:WHY: Literal range checks and shift semantics need exact widths (TTH-003 section 4).
 // CEP:STATUS: complete
@@ -24,26 +35,27 @@ namespace tether::sema {
 // CEP:ASSUMES: kind fits the TypeKind enumeration.
 // CEP:COST: O(1).
 // CEP:EVIDENCE: literal range tests.
+// CEP:ID: SEMA-110
 auto bit_width(TypeKind kind) noexcept -> std::uint8_t {
     switch (kind) {
     case TypeKind::i8:
     case TypeKind::u8:
     case TypeKind::bool_:
-        return 8U;
+        return k_eight_bit_width;
     case TypeKind::i16:
     case TypeKind::u16:
-        return 16U;
+        return k_sixteen_bit_width;
     case TypeKind::i32:
     case TypeKind::u32:
     case TypeKind::f32:
     case TypeKind::char_:
-        return 32U;
+        return k_thirty_two_bit_width;
     case TypeKind::i64:
     case TypeKind::u64:
     case TypeKind::isize:
     case TypeKind::usize:
     case TypeKind::f64:
-        return 64U;
+        return k_sixty_four_bit_width;
     default:
         return 0U;
     }
@@ -76,6 +88,7 @@ auto is_signed_integer(TypeKind kind) noexcept -> bool {
 // CEP:ASSUMES: none.
 // CEP:COST: O(1).
 // CEP:EVIDENCE: arithmetic effect tests.
+// CEP:ID: SEMA-111
 auto is_integer(TypeKind kind) noexcept -> bool {
     switch (kind) {
     case TypeKind::i8:
@@ -112,6 +125,7 @@ auto is_floating(TypeKind kind) noexcept -> bool {
 // CEP:ASSUMES: nominal copyability is refined by declaration attributes at the call sites that need it.
 // CEP:COST: O(1).
 // CEP:EVIDENCE: copy and destruction tests.
+// CEP:ID: SEMA-112
 auto is_trivially_copyable(TypeKind kind) noexcept -> bool {
     switch (kind) {
     case TypeKind::unit:
@@ -171,6 +185,7 @@ auto pop_scope(TypeCheckState& state) noexcept -> void {
 // CEP:ASSUMES: names are unique per function because shadowing is rejected.
 // CEP:COST: O(visible bindings) linear scan; bounded by the function size.
 // CEP:EVIDENCE: shadowing unit tests.
+// CEP:ID: SEMA-113
 auto register_binding(TypeCheckState& state, std::uint32_t name_id, Type* type, bool is_mut,
                       const core::SourceRange& range) noexcept -> bool {
     bool shadowed = false;

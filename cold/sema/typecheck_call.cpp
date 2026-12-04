@@ -159,6 +159,9 @@ auto make_reference(TypeCheckState& state, Type* element, bool is_mut) noexcept 
     return canonical_single(state, ref);
 }
 
+// Arity of the (value, bool) tuple that fallible try_from-style conversions return.
+constexpr std::uint32_t k_try_from_pair_arity = 2U;
+
 // CEP:WHAT: Builds the tuple type used by try_from results.
 // CEP:WHY: 0.1 has no builtin Option nominal, so fallible conversions carry (T, bool) pairs.
 // CEP:STATUS: complete
@@ -167,10 +170,10 @@ auto make_reference(TypeCheckState& state, Type* element, bool is_mut) noexcept 
 // CEP:COST: one pool scan.
 // CEP:EVIDENCE: try_from tests.
 auto make_tagged_pair(TypeCheckState& state, Type* value) noexcept -> Type* {
-    Type* parts[2] = {value, primitive_scalar(state, TypeKind::bool_)};
+    Type* parts[k_try_from_pair_arity] = {value, primitive_scalar(state, TypeKind::bool_)};
     Type tuple{};
     tuple.kind = TypeKind::tuple;
-    return canonical_composite(state, tuple, parts, 2U);
+    return canonical_composite(state, tuple, parts, k_try_from_pair_arity);
 }
 
 // CEP:WHAT: Types the copy, borrow, pointer, and layout intrinsics by name id with fixed arity.

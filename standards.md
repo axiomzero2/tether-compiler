@@ -12105,7 +12105,7 @@ Numeric literals other than the allow-list (default: 0 and 1) are violations unl
 
 Parameters: `allowed_values`, `exempt_contexts`.
 
-Limits: the exemption context is the joined statement text, bounded to twelve lines, stopping at statement boundaries; literals split from their declaration across many lines rely on review. Value comparison is numeric, so `0x0` equals `0`.
+Limits: the exemption context is the joined statement text of the enclosing statement: the walk reaches backward to the statement opener (a line ending with an opening brace is included; a semicolon or closing brace closes the walk) and forward to the statement end, bounded to twelve lines in each direction; literals split from their declaration across more than twelve lines rely on review. Value comparison is numeric, so `0x0` equals `0`.
 
 ### Rule CEP-LINT-MACRO-PREFIX
 
@@ -12169,9 +12169,9 @@ Limits: guard clauses inside larger bodies are not violations by design; `return
 
 Type names introduced by `struct`, `class`, `enum class`, `enum struct`, and `using` must be PascalCase without underscores.
 
-Parameters: `pattern`, `line_group`, `name_pattern`.
+Parameters: `pattern`, `skip_pattern`, `line_group`, `name_pattern`.
 
-Limits: template parameters and concept names are not checked; the standard already requires PascalCase (33.17) and review covers them.
+Limits: template parameters and concept names are not checked; the standard already requires PascalCase (33.17) and review covers them. A `using` declaration introduces a type name only in its alias form, so `skip_pattern` excludes `using namespace` and qualified using-imports (`using path::name;`) from the check. A `struct` keyword that names an existing type for an object or pointer declaration (`struct stat st;`, `struct dirent* entry;`) introduces no type name either and is excluded the same way.
 
 ### Rule CEP-LINT-NAMING-FUNC
 

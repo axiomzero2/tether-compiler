@@ -25,6 +25,17 @@ namespace builtin = tether::sema::builtin;
 
 using namespace tether::sema_test;
 
+// Pinned literal operands; constants sharing a line pin the same literal value in their cases.
+constexpr std::uint32_t kAddSecondArgument = 2U, kPointAPyValue = 2U;
+constexpr std::uint32_t kUnsignedOperand = 2U, kGreenArmValue = 2U;
+constexpr std::uint32_t kWildcardArmValue = 2U, kPatternPyValue = 2U;
+constexpr std::uint32_t kUnreachableArmValue = 2U, kShadowSecondValue = 2U;
+constexpr std::uint32_t kArraySecondElement = 2U;
+constexpr std::uint32_t kMetersPayload = 3U, kBlueArmValue = 3U;
+constexpr std::uint32_t kArrayDeclaredLength = 3U, kArrayThirdElement = 3U;
+constexpr std::uint32_t kSourceReturnValue = 7U, kSpeakReturnValue = 7U, kPickArgument = 7U;
+constexpr std::uint32_t kCounterInitValue = 8U, kPairFieldValue = 9U;
+
 // --- Cases.
 
 // CEP:ID: TEST-200
@@ -45,7 +56,7 @@ void case_explicit_decls_accept() {
     ast::Node* add_fn = d_fn(fx.arena, add, {d_param(fx.arena, a, u32_type(fx.arena)), d_param(fx.arena, b, u32_type(fx.arena))},
                              u32_type(fx.arena), s_block(fx.arena, {e_return(fx.arena, e_binary(fx.arena, ast::BinaryOp::add, e_ident(fx.arena, a), e_ident(fx.arena, b)))}));
     ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena),
-                              s_block(fx.arena, {s_let(fx.arena, x, u32_type(fx.arena), e_call_named(fx.arena, add, {e_u32(fx.arena, 1U), e_u32(fx.arena, 2U)}))}));
+                              s_block(fx.arena, {s_let(fx.arena, x, u32_type(fx.arena), e_call_named(fx.arena, add, {e_u32(fx.arena, 1U), e_u32(fx.arena, kAddSecondArgument)}))}));
     expect_accept(fx, *make_module(fx.arena, {add_fn, main_fn}));
 }
 
@@ -134,7 +145,7 @@ void case_newtype_distinct_reject() {
     ast::Node* feet_struct = d_struct(fx.arena, feet, {{value, f32_type(fx.arena)}}, true, true);
     ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena),
                               s_block(fx.arena, {s_let(fx.arena, m, t_path(fx.arena, meters),
-                                                       e_struct_literal(fx.arena, meters, {{value, e_f32(fx.arena, 3U)}})),
+                                                       e_struct_literal(fx.arena, meters, {{value, e_f32(fx.arena, kMetersPayload)}})),
                                                  s_let(fx.arena, f, t_path(fx.arena, feet), e_ident(fx.arena, m))}));
     expect_reject(fx, *make_module(fx.arena, {meters_struct, feet_struct, main_fn}), core::DiagId::type_mismatch);
 }
@@ -178,7 +189,7 @@ void case_identical_field_structs_reject() {
     ast::Node* second = d_struct(fx.arena, point_b, {{px, u32_type(fx.arena)}, {py, u32_type(fx.arena)}}, true);
     ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena),
                               s_block(fx.arena, {s_let(fx.arena, a, t_path(fx.arena, point_a),
-                                                       e_struct_literal(fx.arena, point_a, {{px, e_u32(fx.arena, 1U)}, {py, e_u32(fx.arena, 2U)}})),
+                                                       e_struct_literal(fx.arena, point_a, {{px, e_u32(fx.arena, 1U)}, {py, e_u32(fx.arena, kPointAPyValue)}})),
                                                  s_let(fx.arena, b, t_path(fx.arena, point_b), e_ident(fx.arena, a))}));
     expect_reject(fx, *make_module(fx.arena, {first, second, main_fn}), core::DiagId::type_mismatch);
 }
@@ -307,7 +318,7 @@ void case_mixed_signedness_reject() {
     const std::uint32_t z = user_id("z");
     ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena),
                               s_block(fx.arena, {s_let(fx.arena, x, i32_type(fx.arena), e_literal(fx.arena, 1U, builtin::kTypeI32)),
-                                                 s_let(fx.arena, y, u32_type(fx.arena), e_u32(fx.arena, 2U)),
+                                                 s_let(fx.arena, y, u32_type(fx.arena), e_u32(fx.arena, kUnsignedOperand)),
                                                  s_let(fx.arena, z, i32_type(fx.arena),
                                                        e_binary(fx.arena, ast::BinaryOp::add, e_ident(fx.arena, x), e_ident(fx.arena, y)))}));
     expect_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::type_mismatch);
@@ -394,8 +405,8 @@ void case_match_exhaustive_accept() {
     ast::Node* color_enum = d_enum(fx.arena, color, {d_variant(fx.arena, red, {}), d_variant(fx.arena, green, {}), d_variant(fx.arena, blue, {})});
     ast::Expr* match_expr = e_match(fx.arena, e_ident(fx.arena, c),
                                     {{p_path(fx.arena, red), e_u32(fx.arena, 1U)},
-                                     {p_path(fx.arena, green), e_u32(fx.arena, 2U)},
-                                     {p_path(fx.arena, blue), e_u32(fx.arena, 3U)}});
+                                     {p_path(fx.arena, green), e_u32(fx.arena, kGreenArmValue)},
+                                     {p_path(fx.arena, blue), e_u32(fx.arena, kBlueArmValue)}});
     ast::Node* paint_fn = d_fn(fx.arena, paint, {d_param(fx.arena, c, t_path(fx.arena, color))},
                                u32_type(fx.arena), s_block(fx.arena, {}, match_expr));
     expect_accept(fx, *make_module(fx.arena, {color_enum, paint_fn}));
@@ -440,7 +451,7 @@ void case_wildcard_match_accept() {
     const std::uint32_t c = user_id("c");
     ast::Node* color_enum = d_enum(fx.arena, color, {d_variant(fx.arena, red, {}), d_variant(fx.arena, green, {})});
     ast::Expr* match_expr = e_match(fx.arena, e_ident(fx.arena, c),
-                                    {{p_path(fx.arena, red), e_u32(fx.arena, 1U)}, {p_wildcard(fx.arena), e_u32(fx.arena, 2U)}});
+                                    {{p_path(fx.arena, red), e_u32(fx.arena, 1U)}, {p_wildcard(fx.arena), e_u32(fx.arena, kWildcardArmValue)}});
     ast::Node* paint_fn = d_fn(fx.arena, paint, {d_param(fx.arena, c, t_path(fx.arena, color))},
                                u32_type(fx.arena), s_block(fx.arena, {}, match_expr));
     expect_accept(fx, *make_module(fx.arena, {color_enum, paint_fn}));
@@ -462,7 +473,7 @@ void case_match_unreachable_arm_reject() {
     const std::uint32_t c = user_id("c");
     ast::Node* color_enum = d_enum(fx.arena, color, {d_variant(fx.arena, red, {})});
     ast::Expr* match_expr = e_match(fx.arena, e_ident(fx.arena, c),
-                                    {{p_wildcard(fx.arena), e_u32(fx.arena, 1U)}, {p_path(fx.arena, red), e_u32(fx.arena, 2U)}});
+                                    {{p_wildcard(fx.arena), e_u32(fx.arena, 1U)}, {p_path(fx.arena, red), e_u32(fx.arena, kUnreachableArmValue)}});
     ast::Node* paint_fn = d_fn(fx.arena, paint, {d_param(fx.arena, c, t_path(fx.arena, color))},
                                u32_type(fx.arena), s_block(fx.arena, {}, match_expr));
     expect_reject(fx, *make_module(fx.arena, {color_enum, paint_fn}), core::DiagId::match_unreachable_arm);
@@ -486,7 +497,7 @@ void case_let_pattern_binds_fields() {
     ast::Pattern* pattern = p_struct(fx.arena, {{px, p_binding(fx.arena, px)}, {py, p_binding(fx.arena, py)}});
     ast::Node* main_fn = d_fn(fx.arena, main, {}, u32_type(fx.arena),
                               s_block(fx.arena, {s_let_pattern(fx.arena, pattern, t_path(fx.arena, point),
-                                                               e_struct_literal(fx.arena, point, {{px, e_u32(fx.arena, 1U)}, {py, e_u32(fx.arena, 2U)}})),
+                                                               e_struct_literal(fx.arena, point, {{px, e_u32(fx.arena, 1U)}, {py, e_u32(fx.arena, kPatternPyValue)}})),
                                                  e_return(fx.arena, e_ident(fx.arena, px))}));
     expect_accept(fx, *make_module(fx.arena, {point_struct, main_fn}));
 }
@@ -534,7 +545,7 @@ void case_no_inference_enforced() {
     const std::uint32_t main = user_id("main");
     const std::uint32_t source = user_id("source");
     const std::uint32_t value = user_id("value");
-    ast::Node* source_fn = d_fn(fx.arena, source, {}, u32_type(fx.arena), s_block(fx.arena, {e_return(fx.arena, e_u32(fx.arena, 7U))}));
+    ast::Node* source_fn = d_fn(fx.arena, source, {}, u32_type(fx.arena), s_block(fx.arena, {e_return(fx.arena, e_u32(fx.arena, kSourceReturnValue))}));
     ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena),
                               s_block(fx.arena, {s_let(fx.arena, value, nullptr, e_call_named(fx.arena, source, {}))}));
     expect_reject(fx, *make_module(fx.arena, {source_fn, main_fn}), core::DiagId::type_no_inference);
@@ -576,7 +587,7 @@ void case_static_decl_accept() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
     const std::uint32_t counter = user_id("COUNTER");
-    ast::Node* global = d_static(fx.arena, counter, u64_type(fx.arena), e_u64(fx.arena, 8U));
+    ast::Node* global = d_static(fx.arena, counter, u64_type(fx.arena), e_u64(fx.arena, kCounterInitValue));
     ast::Node* main_fn = d_fn(fx.arena, main, {}, u64_type(fx.arena),
                               s_block(fx.arena, {e_return(fx.arena, e_ident(fx.arena, counter))}));
     expect_accept(fx, *make_module(fx.arena, {global, main_fn}));
@@ -623,7 +634,7 @@ void case_shadowing_reject() {
     const std::uint32_t x = user_id("x");
     ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena),
                               s_block(fx.arena, {s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U)),
-                                                 s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 2U))}));
+                                                 s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, kShadowSecondValue))}));
     expect_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::shadowing);
 }
 
@@ -646,11 +657,11 @@ void case_array_index_and_field_accept() {
     const std::uint32_t p = user_id("p");
     ast::Node* pair_struct = d_struct(fx.arena, pair, {{pa, u32_type(fx.arena)}, {pb, u32_type(fx.arena)}});
     ast::Node* main_fn = d_fn(fx.arena, main, {}, u32_type(fx.arena),
-                              s_block(fx.arena, {s_let(fx.arena, arr, t_array(fx.arena, u32_type(fx.arena), 3U),
-                                                       e_array(fx.arena, {e_u32(fx.arena, 1U), e_u32(fx.arena, 2U), e_u32(fx.arena, 3U)})),
+                              s_block(fx.arena, {s_let(fx.arena, arr, t_array(fx.arena, u32_type(fx.arena), kArrayDeclaredLength),
+                                                       e_array(fx.arena, {e_u32(fx.arena, 1U), e_u32(fx.arena, kArraySecondElement), e_u32(fx.arena, kArrayThirdElement)})),
                                                  s_let(fx.arena, first, u32_type(fx.arena), e_index(fx.arena, e_ident(fx.arena, arr), e_u32(fx.arena, 0U))),
                                                  s_let(fx.arena, p, t_path(fx.arena, pair),
-                                                       e_struct_literal(fx.arena, pair, {{pa, e_ident(fx.arena, first)}, {pb, e_u32(fx.arena, 9U)}})),
+                                                       e_struct_literal(fx.arena, pair, {{pa, e_ident(fx.arena, first)}, {pb, e_u32(fx.arena, kPairFieldValue)}})),
                                                  e_return(fx.arena, e_field(fx.arena, e_ident(fx.arena, p), pb))}));
     expect_accept(fx, *make_module(fx.arena, {pair_struct, main_fn}));
 }
@@ -676,7 +687,7 @@ void case_generic_fn_call() {
                               0U, false, {d_generic(accepting.arena, t)});
     ast::Node* caller = d_fn(accepting.arena, main, {}, u32_type(accepting.arena),
                              s_block(accepting.arena, {e_return(accepting.arena,
-                                                                e_generic_call(accepting.arena, pick, {e_u32(accepting.arena, 7U)}, {u32_type(accepting.arena)}))}));
+                                                                e_generic_call(accepting.arena, pick, {e_u32(accepting.arena, kPickArgument)}, {u32_type(accepting.arena)}))}));
     expect_accept(accepting, *make_module(accepting.arena, {pick_fn, caller}));
 
     Fixture rejecting;
@@ -685,7 +696,7 @@ void case_generic_fn_call() {
                                s_block(rejecting.arena, {e_return(rejecting.arena, e_ident(rejecting.arena, v))}),
                                0U, false, {d_generic(rejecting.arena, t)});
     ast::Node* caller2 = d_fn(rejecting.arena, main, {}, u32_type(rejecting.arena),
-                              s_block(rejecting.arena, {e_return(rejecting.arena, e_call_named(rejecting.arena, pick, {e_u32(rejecting.arena, 7U)}))}));
+                              s_block(rejecting.arena, {e_return(rejecting.arena, e_call_named(rejecting.arena, pick, {e_u32(rejecting.arena, kPickArgument)}))}));
     expect_reject(rejecting, *make_module(rejecting.arena, {pick_fn2, caller2}), core::DiagId::type_generic_argument_required);
 }
 
@@ -722,7 +733,7 @@ void case_method_call_self() {
     ast::Node* cat_struct = d_struct(accepting.arena, cat, {});
     ast::Node* impl = d_impl(accepting.arena, 0U, t_path(accepting.arena, cat),
                              {d_fn(accepting.arena, speak, {d_self_param(accepting.arena)}, u32_type(accepting.arena),
-                                   s_block(accepting.arena, {e_return(accepting.arena, e_u32(accepting.arena, 7U))}))});
+                                   s_block(accepting.arena, {e_return(accepting.arena, e_u32(accepting.arena, kSpeakReturnValue))}))});
     ast::Node* caller = d_fn(accepting.arena, main, {}, u32_type(accepting.arena),
                              s_block(accepting.arena, {s_let(accepting.arena, c, t_path(accepting.arena, cat),
                                                              e_struct_literal(accepting.arena, cat, {})),

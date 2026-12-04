@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <set>
 #include <sys/stat.h>
@@ -27,6 +28,16 @@ namespace {
 const char* k_unsafe_probe = "\\bunsafe\\b";
 const char* k_number_probe = "\\b[0-9][0-9A-Za-z.]*";
 const char* k_macro_probe = "^\\s*#\\s*define\\s+([A-Za-z_][A-Za-z0-9_]*)";
+
+// Mechanism constants of the primitives: date-stamp widths, statement-join
+// bound, numeric-prefix and base values, regex group floors, heading and
+// documentation suffix lengths.
+constexpr std::size_t k_date_stamp_len = 10U, k_date_buffer_len = 11U;
+constexpr std::size_t k_stmt_join_lines = 12U, k_min_grouped_match = 2U;
+constexpr std::size_t k_num_prefix_len = 2U, k_md_suffix_len = 3U;
+constexpr std::size_t k_heading_prefix_len = 2U;
+constexpr long long k_base_decimal = 10, k_base_hex = 16, k_base_binary = 2;
+constexpr int k_hex_letter_offset = 10;
 
 // CEP:WHAT: Adds one finding with the rule's severity and resolved message.
 // CEP:WHY: One emission path keeps severity and message handling uniform.
@@ -336,6 +347,7 @@ void check_line_regex(const Config& config, const RuleConfig& rule,
         return;
     }
     const auto suppression = rule.regexes.find("suppression_pattern");
+    const auto skip = rule.regexes.find("skip_pattern");
     const bool on_comment = rule.check == "comment_regex";
     const bool on_string = rule.check == "string_literal_regex";
     for (const SourceFile& file : files) {
@@ -344,6 +356,10 @@ void check_line_regex(const Config& config, const RuleConfig& rule,
             const std::string& subject = on_comment ? line.comment
                 : (on_string ? line.strings : line.code);
             if (subject.empty()) {
+                continue;
+            }
+            if (skip != rule.regexes.end()
+                && regex_search_safe(skip->second, subject)) {
                 continue;
             }
             std::smatch match;
@@ -371,6 +387,84 @@ void check_line_regex(const Config& config, const RuleConfig& rule,
     }
 }
 
+// CEP:WHAT: Produces the UTC YYYY-MM-DD stamp used for waiver expiration checks.
+// CEP:WHY: Waivers must carry an expiration date (chapter 34.7); comparing against the current UTC date keeps expired waivers from suppressing findings.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the stamp is a pure function of the system clock.
+// CEP:ASSUMES: UTC calendar time is the reference for expiration policy.
+// CEP:COST: Constant per call.
+// CEP:EVIDENCE: waiver self-test scenarios.
+std::string today_stamp() {
+    const std::time_t now = std::time(nullptr);
+    std::tm utc{};
+    gmtime_r(&now, &utc);
+    char buffer[k_date_buffer_len];
+    const std::size_t size = std::strftime(buffer, sizeof(buffer), "%Y-%m-%d", &utc);
+    return size == k_date_stamp_len ? std::string(buffer, size)
+                                    : std::string("0000-00-00");
+}
+
+// CEP:WHAT: Builds the joined statement text containing one code line: backward to the statement opener (a line ending with an opening brace is included, a semicolon or closing brace ends the walk) and forward to the statement end, bounded to twelve lines in each direction.
+// CEP:WHY: Chapter 50.3 applies the numeric-literal exemption to the enclosing statement, so an enumerator of a multi-line enum or a literal of a multi-line sanctioned declaration inherits that declaration's exempt context.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; a boundary-free run degrades to the twelve-line window.
+// CEP:ASSUMES: a line whose code ends with an opening brace opens the statement; a line ending with a semicolon or closing brace closes one; comment and string views are already stripped from the code view.
+// CEP:COST: O(24 lines) per query.
+// CEP:EVIDENCE: magic-number scenarios; CEP:ID: LINT-111
+bool statement_exempt(const std::vector<LineRecord>& lines, std::size_t at,
+                      const std::vector<std::string>& contexts) {
+    const auto ends_boundary = [](std::string_view code, bool opener) noexcept {
+        std::size_t end = code.size();
+        while (end > 0U && (code[end - 1U] == ' ' || code[end - 1U] == '\t')) {
+            end -= 1U;
+        }
+        if (end == 0U) {
+            return false;
+        }
+        const char last = code[end - 1U];
+        if (last == '{') {
+            return true;
+        }
+        return opener ? false : (last == ';' || last == '}');
+    };
+    std::size_t begin = at;
+    for (std::size_t walked = 1U; begin > 0U && walked < k_stmt_join_lines;
+         walked += 1U) {
+        const std::size_t previous = begin - 1U;
+        if (ends_boundary(lines[previous].code, true)) {
+            begin = previous;
+            break;
+        }
+        if (ends_boundary(lines[previous].code, false)) {
+            begin = previous + 1U;
+            break;
+        }
+        begin = previous;
+    }
+    std::size_t finish = at;
+    if (!ends_boundary(lines[at].code, false)) {
+        for (std::size_t walked = 1U;
+             finish + 1U < lines.size() && walked < k_stmt_join_lines;
+             walked += 1U) {
+            finish += 1U;
+            if (ends_boundary(lines[finish].code, false)) {
+                break;
+            }
+        }
+    }
+    std::string joined;
+    for (std::size_t index = begin; index <= finish; index += 1U) {
+        joined += " ";
+        joined += lines[index].code;
+    }
+    for (const std::string& context : contexts) {
+        if (joined.find(context) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // CEP:WHAT: Parses the numeric value of a literal token for the allowed-values comparison.
 // CEP:WHY: 0x0 and 0 must compare equal so hexadecimal zero is sanctioned (50.3).
 // CEP:STATUS: complete
@@ -380,15 +474,15 @@ void check_line_regex(const Config& config, const RuleConfig& rule,
 // CEP:EVIDENCE: magic-number scenarios.
 bool parse_number_value(const std::string& token, long long& out_value) {
     std::size_t at = 0U;
-    long long base = 10;
-    if (token.size() > 2U && token[0] == '0'
+    long long base = k_base_decimal;
+    if (token.size() > k_num_prefix_len && token[0] == '0'
         && (token[1] == 'x' || token[1] == 'X')) {
-        base = 16;
-        at = 2U;
-    } else if (token.size() > 2U && token[0] == '0'
+        base = k_base_hex;
+        at = k_num_prefix_len;
+    } else if (token.size() > k_num_prefix_len && token[0] == '0'
         && (token[1] == 'b' || token[1] == 'B')) {
-        base = 2;
-        at = 2U;
+        base = k_base_binary;
+        at = k_num_prefix_len;
     }
     long long value = 0;
     bool any = false;
@@ -398,9 +492,9 @@ bool parse_number_value(const std::string& token, long long& out_value) {
         if (c >= '0' && c <= '9') {
             digit = c - '0';
         } else if (c >= 'a' && c <= 'f') {
-            digit = c - 'a' + 10;
+            digit = c - 'a' + k_hex_letter_offset;
         } else if (c >= 'A' && c <= 'F') {
-            digit = c - 'A' + 10;
+            digit = c - 'A' + k_hex_letter_offset;
         }
         if (digit < 0 || digit >= base) {
             break;
@@ -440,13 +534,7 @@ void check_numeric_literal_policy(const Config& config, const RuleConfig& rule,
             if (line.code.empty() || line.is_preprocessor) {
                 continue;
             }
-            bool exempt = false;
-            for (const std::string& context : rule.string_lists.at("exempt_contexts")) {
-                if (line.raw.find(context) != std::string::npos) {
-                    exempt = true;
-                }
-            }
-            if (exempt) {
+            if (statement_exempt(file.lines, index, rule.string_lists.at("exempt_contexts"))) {
                 continue;
             }
             std::size_t at = 0U;
@@ -493,7 +581,8 @@ void check_macro_prefix_policy(const Config& config, const RuleConfig& rule,
                 continue;
             }
             std::smatch match;
-            if (!regex_search_safe(probe, line.raw, match) || match.size() < 2U) {
+            if (!regex_search_safe(probe, line.raw, match)
+                || match.size() < k_min_grouped_match) {
                 continue;
             }
             const std::size_t after_name =
@@ -755,7 +844,8 @@ void check_doc_rule_coverage(const Config& config, const RuleConfig& rule,
         if (!config.chapter.empty() && line_text.compare(0U, 1U, "#") == 0U) {
             if (line_text.compare(0U, chapter_head.size(), chapter_head) == 0U) {
                 in_chapter = true;
-            } else if (in_chapter && line_text.compare(0U, 2U, "# ") == 0U) {
+            } else if (in_chapter
+                       && line_text.compare(0U, k_heading_prefix_len, "# ") == 0U) {
                 in_chapter = false;
             }
         }
@@ -768,7 +858,7 @@ void check_doc_rule_coverage(const Config& config, const RuleConfig& rule,
         }
         std::smatch match;
         if (regex_search_safe(heading->second, line_text, match)
-            && match.size() >= 2U) {
+            && match.size() >= k_min_grouped_match) {
             const std::string name = match.str(1);
             if (seen.count(name) != 0U) {
                 emit(config, rule, path, line_no, "duplicate heading " + name,
@@ -780,7 +870,8 @@ void check_doc_rule_coverage(const Config& config, const RuleConfig& rule,
                      "documented rule " + name + " is not configured", out_findings);
             }
         }
-        if (regex_search_safe(version->second, line_text, match) && match.size() >= 2U) {
+        if (regex_search_safe(version->second, line_text, match)
+            && match.size() >= k_min_grouped_match) {
             if (match.str(1) != config.standard_version) {
                 emit(config, rule, path, line_no,
                      "document version " + match.str(1) + " != configuration version "
@@ -861,8 +952,11 @@ void collect_doc_files(const std::string& prefix,
         std::size_t slash = file.find_last_of('/');
         const std::string name =
             slash == std::string::npos ? file : file.substr(slash + 1U);
-        if (name.size() >= 3U && name.compare(name.size() - 3U, 3U, ".md") == 0U) {
-            out_files.emplace_back(name.substr(0U, name.size() - 3U), file);
+        if (name.size() >= k_md_suffix_len
+            && name.compare(name.size() - k_md_suffix_len, k_md_suffix_len,
+                            ".md") == 0U) {
+            out_files.emplace_back(name.substr(0U, name.size() - k_md_suffix_len),
+                                   file);
         }
     }
 }
@@ -963,7 +1057,15 @@ bool path_exists(const std::string& path) {
 // CEP:ID: LINT-113
 bool run_checks(const Config& config, const std::vector<SourceFile>& all_files,
                 const std::string& scan_root, std::vector<Finding>& out_findings,
-                BootError& out_boot) {
+                std::vector<Finding>& out_waived, BootError& out_boot) {
+    // Emergency waivers of chapter 34.7 validate before any rule runs: an
+    // expired or incomplete waiver fails the scan even on otherwise clean
+    // sources, so suppression is never silent.
+    std::vector<Waiver> waivers;
+    if (!load_waivers(scan_root + "/.cep/waivers", today_stamp(), waivers, out_boot)) {
+        return false;
+    }
+    out_waived.clear();
     // Per-file source rules apply to C++ translation units and headers only;
     // other targets (the standard document) exist to drive the cross-file
     // rules such as DOC-SYNC.
@@ -1005,6 +1107,16 @@ bool run_checks(const Config& config, const std::vector<SourceFile>& all_files,
             check_rosetta_policy(config, rule, scan_root, out_findings, out_boot);
         }
     }
+    std::size_t kept = 0U;
+    for (const Finding& finding : out_findings) {
+        if (!finding_waived(waivers, finding)) {
+            out_findings[kept] = finding;
+            kept += 1U;
+        } else {
+            out_waived.push_back(finding);
+        }
+    }
+    out_findings.resize(kept);
     return true;
 }
 } // namespace cep_lint

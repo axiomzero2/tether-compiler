@@ -26,6 +26,15 @@ namespace builtin = tether::sema::builtin;
 
 using namespace tether::sema_test;
 
+// Pinned literal operands; each constant names the expectation of the case that uses it.
+constexpr std::uint32_t kCopyLiteral = 5U;          // u32 operand accepted by copy()
+constexpr std::uint32_t kArithReceiverValue = 4U;   // receiver x of the checked-arith methods
+constexpr std::uint32_t kArithOperandValue = 5U;    // operand y of the checked-arith methods
+constexpr std::uint32_t kTruncIntoSource = 300U;    // u64 literal narrowed into u8 by trunc_into
+constexpr std::uint32_t kWidenRejectSource = 3U;    // u8 literal whose trunc_into target is wider
+constexpr std::uint32_t kIndirectCallArgument = 4U; // u32 routed through the fn-pointer call
+constexpr std::uint32_t kMoveLiteral = 5U;          // u32 literal rejected by move
+
 // --- Cases.
 
 // CEP:ID: TEST-100
@@ -55,7 +64,7 @@ void case_copy_non_copy_reject() {
     const std::uint32_t y = user_id("y");
     ast::Node* accept_fn = d_fn(trivial.arena, main, {}, t_unit(trivial.arena),
                                 s_block(trivial.arena, {s_let(trivial.arena, y, u32_type(trivial.arena),
-                                                              e_call_named(trivial.arena, builtin::kFnCopy, {e_u32(trivial.arena, 5U)}))}));
+                                                              e_call_named(trivial.arena, builtin::kFnCopy, {e_u32(trivial.arena, kCopyLiteral)}))}));
     expect_accept(trivial, *make_module(trivial.arena, {accept_fn}));
 }
 
@@ -127,8 +136,8 @@ void case_checked_wrapping_arith_accept() {
     const std::uint32_t saturating_mul = builtin::arith_method_id(builtin::kArithPrefixSaturating, builtin::kArithOpMul);
     const std::uint32_t overflowing_sub = builtin::arith_method_id(builtin::kArithPrefixOverflowing, builtin::kArithOpSub);
     ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena),
-                              s_block(fx.arena, {s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 4U)),
-                                                 s_let(fx.arena, y, u32_type(fx.arena), e_u32(fx.arena, 5U)),
+                              s_block(fx.arena, {s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, kArithReceiverValue)),
+                                                 s_let(fx.arena, y, u32_type(fx.arena), e_u32(fx.arena, kArithOperandValue)),
                                                  s_let(fx.arena, z, u32_type(fx.arena), e_method(fx.arena, e_ident(fx.arena, x), checked_add, {e_ident(fx.arena, y)})),
                                                  s_let(fx.arena, w, u32_type(fx.arena), e_method(fx.arena, e_ident(fx.arena, x), wrapping_add, {e_ident(fx.arena, y)})),
                                                  s_let(fx.arena, user_id("s"), u32_type(fx.arena), e_method(fx.arena, e_ident(fx.arena, x), saturating_mul, {e_ident(fx.arena, y)})),
@@ -154,7 +163,7 @@ void case_conversion_method_typing() {
 
     Fixture accepting;
     std::vector<ast::Node*> statements{
-        s_let(accepting.arena, big, u64_type(accepting.arena), e_u64(accepting.arena, 300U)),
+        s_let(accepting.arena, big, u64_type(accepting.arena), e_u64(accepting.arena, kTruncIntoSource)),
         s_let(accepting.arena, small, u8_type(accepting.arena),
               e_conversion(accepting.arena, e_ident(accepting.arena, big), builtin::kMethodTruncInto, u8_type(accepting.arena))),
         s_let(accepting.arena, widened, u64_type(accepting.arena),
@@ -167,7 +176,7 @@ void case_conversion_method_typing() {
 
     Fixture rejecting;
     ast::Node* reject_fn = d_fn(rejecting.arena, main, {}, t_unit(rejecting.arena),
-                                s_block(rejecting.arena, {s_let(rejecting.arena, big, u8_type(rejecting.arena), e_u8(rejecting.arena, 3U)),
+                                s_block(rejecting.arena, {s_let(rejecting.arena, big, u8_type(rejecting.arena), e_u8(rejecting.arena, kWidenRejectSource)),
                                                           s_let(rejecting.arena, narrowed, u64_type(rejecting.arena),
                                                                 e_conversion(rejecting.arena, e_ident(rejecting.arena, big), builtin::kMethodTruncInto, u64_type(rejecting.arena)))}));
     expect_reject(rejecting, *make_module(rejecting.arena, {reject_fn}), core::DiagId::type_mismatch);
@@ -391,7 +400,7 @@ void case_fn_ptr_type_and_call() {
                                u32_type(fx.arena),
                                s_block(fx.arena, {e_return(fx.arena, e_call(fx.arena, e_ident(fx.arena, f), {e_ident(fx.arena, v)}))}));
     ast::Node* main_fn = d_fn(fx.arena, main, {}, u32_type(fx.arena),
-                              s_block(fx.arena, {e_return(fx.arena, e_call_named(fx.arena, apply, {e_ident(fx.arena, inc), e_u32(fx.arena, 4U)}))}));
+                              s_block(fx.arena, {e_return(fx.arena, e_call_named(fx.arena, apply, {e_ident(fx.arena, inc), e_u32(fx.arena, kIndirectCallArgument)}))}));
     expect_accept(fx, *make_module(fx.arena, {inc_fn, apply_fn, main_fn}));
 }
 
@@ -423,7 +432,7 @@ void case_move_and_drop() {
     Fixture rejecting;
     ast::Node* reject_fn = d_fn(rejecting.arena, main, {}, t_unit(rejecting.arena),
                                 s_block(rejecting.arena, {s_let(rejecting.arena, c, u32_type(rejecting.arena),
-                                                                e_unary(rejecting.arena, ast::UnaryOp::move_, e_u32(rejecting.arena, 5U)))}));
+                                                                e_unary(rejecting.arena, ast::UnaryOp::move_, e_u32(rejecting.arena, kMoveLiteral)))}));
     expect_reject(rejecting, *make_module(rejecting.arena, {reject_fn}), core::DiagId::type_mismatch);
 }
 

@@ -453,6 +453,13 @@ const tether::test::CheckCase kCheckCases[] = {
 
 }
 
+// CEP:WHAT: runs every codegen case in table order, printing one pass line plus the total.
+// CEP:WHY: the evidence contract is the printed pass count in deterministic table order.
+// CEP:STATUS: complete
+// CEP:FAILURE: a failed assertion inside a case aborts the program before the summary line prints.
+// CEP:ASSUMES: kCheckCases lists every case function of this program exactly once.
+// CEP:COST: one printf per case.
+// CEP:EVIDENCE: the "passed 11 codegen cases" summary line of this binary.
 auto main() -> int {
     for (const tether::test::CheckCase& entry : kCheckCases) {
         entry.run();

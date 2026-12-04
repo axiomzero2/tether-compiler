@@ -1,5 +1,5 @@
 // CEP:FILE: include/tether/ir/tir.hpp
-// CEP:WHAT: Tether intermediate representation: the frontend representation for lowering (TTH-005 section 32 amendment to TTH-001), plus the shared TirBuilder lowering state used by the three lowering translation units.
+// CEP:WHAT: Tether intermediate representation: the frontend representation for lowering (TTH-005 section 32 amendment to TTH-001), plus the shared TirBuilder lowering state used by the five lowering translation units.
 // CEP:WHY: The TIR is a frontend representation used for semantic-analysis-driven lowering into LLVM IR; it is not a competing optimizer.
 // CEP:CLASS: CC
 // CEP:STATUS: complete
@@ -61,6 +61,8 @@ inline constexpr std::uint32_t k_atomic_op_mask = 0xFFU << k_atomic_op_shift;
 inline constexpr std::uint64_t k_panic_overflow = 1;
 inline constexpr std::uint64_t k_panic_divide_by_zero = 2;
 inline constexpr std::uint64_t k_panic_shift_excess = 3;
+// One shared panic block per panic reason is reserved per lowered function.
+inline constexpr std::uint32_t k_panic_reason_count = 3U;
 
 // Callee-id protocol for external calls (call_extern), honored by emission:
 //   callee_id == 0            the reserved tether_panic(i32 reason) function;
@@ -193,6 +195,14 @@ struct EnumEntry {
 // translation units. Not part of the public emitter contract.
 // ---------------------------------------------------------------------------
 
+// CEP:WHAT: Reports whether a TypeKind is a fixed-width scalar: bool, char, integer, or float.
+// CEP:WHY: Layout and lowering branch on scalar-ness; aggregates and references must be excluded.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; returns false for every kind outside the listed set.
+// CEP:ASSUMES: the sema::TypeKind enumeration is closed.
+// CEP:COST: O(1).
+// CEP:EVIDENCE: exercised by struct layout and size_of cases in tests/unit/ir/tir_test.cpp.
+// CEP:ID: TIR-101
 [[nodiscard]] inline auto kind_is_scalar(sema::TypeKind kind) noexcept -> bool {
     switch (kind) {
     case sema::TypeKind::bool_:
@@ -226,7 +236,22 @@ struct EnumEntry {
 inline constexpr std::uint32_t kMaxStructLayoutDepth = 64;
 inline constexpr std::uint64_t k_pointer_size_bytes = 8;
 inline constexpr std::uint64_t k_enum_default_size_bytes = 4;
+inline constexpr std::uint64_t k_char_f32_size_bytes = 4;
+inline constexpr std::uint64_t k_f64_size_bytes = 8;
+inline constexpr std::uint32_t k_bits_per_byte = 8U;
+// Natural alignment tiers of the LP64 scalar layout: the smallest tier whose
+// width covers the scalar's byte size applies, with 1 byte as the fallback.
+inline constexpr std::uint32_t k_scalar_align_8_bytes = 8U;
+inline constexpr std::uint32_t k_scalar_align_4_bytes = 4U;
+inline constexpr std::uint32_t k_scalar_align_2_bytes = 2U;
 
+// CEP:WHAT: Rounds a byte count up to the next multiple of the given alignment.
+// CEP:WHY: Struct offsets and total sizes must respect natural alignment (TTH-003 section 17).
+// CEP:STATUS: complete
+// CEP:FAILURE: none; alignment 0 or 1 returns the value unchanged.
+// CEP:ASSUMES: alignments are small powers of two and byte counts stay far from overflow.
+// CEP:COST: O(1).
+// CEP:EVIDENCE: exercised through struct layout cases in tests/unit/ir/tir_test.cpp.
 [[nodiscard]] inline auto round_up_to(std::uint64_t value, std::uint32_t alignment) noexcept
     -> std::uint64_t {
     if (alignment <= 1U) {
@@ -237,6 +262,14 @@ inline constexpr std::uint64_t k_enum_default_size_bytes = 4;
            * static_cast<std::uint64_t>(alignment);
 }
 
+// CEP:WHAT: Byte size of a primitive, reference-like, or enum kind under the LP64 layout model.
+// CEP:WHY: Scalar sizes feed tir_type_size and struct layout; pointers stay pinned to 8 bytes.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns 0 for unknown kinds; callers diagnose where a size is required.
+// CEP:ASSUMES: sema::bit_width covers the integer kinds; 64-bit target with 8-byte pointers.
+// CEP:COST: O(1).
+// CEP:EVIDENCE: exercised through struct layout and size_of cases in tests/unit/ir/tir_test.cpp.
+// CEP:ID: TIR-102
 [[nodiscard]] inline auto scalar_size_bytes(sema::TypeKind kind) noexcept -> std::uint64_t {
     const std::uint64_t width = static_cast<std::uint64_t>(sema::bit_width(kind));
     switch (kind) {
@@ -244,9 +277,9 @@ inline constexpr std::uint64_t k_enum_default_size_bytes = 4;
         return 1;
     case sema::TypeKind::char_:
     case sema::TypeKind::f32:
-        return 4;
+        return k_char_f32_size_bytes;
     case sema::TypeKind::f64:
-        return 8;
+        return k_f64_size_bytes;
     case sema::TypeKind::isize:
     case sema::TypeKind::usize:
     case sema::TypeKind::ref_shared:
@@ -266,22 +299,29 @@ inline constexpr std::uint64_t k_enum_default_size_bytes = 4;
     case sema::TypeKind::u16:
     case sema::TypeKind::u32:
     case sema::TypeKind::u64:
-        return width / 8U;
+        return width / k_bits_per_byte;
     default:
         return 0;
     }
 }
 
+// CEP:WHAT: Natural alignment of a scalar kind: smallest of 1, 2, 4, 8 covering its byte size.
+// CEP:WHY: Field placement and allocas need a deterministic alignment rule with no ABI queries.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns 1 for unknown or zero-sized kinds.
+// CEP:ASSUMES: scalar_size_bytes already returned the declared byte size for the kind.
+// CEP:COST: O(1).
+// CEP:EVIDENCE: the align_of case in tests/unit/ir/tir_test.cpp and llvm_emit.cpp queries.
 [[nodiscard]] inline auto scalar_align_bytes(sema::TypeKind kind) noexcept -> std::uint32_t {
     const std::uint64_t size = scalar_size_bytes(kind);
-    if (size >= 8) {
-        return 8;
+    if (size >= k_scalar_align_8_bytes) {
+        return k_scalar_align_8_bytes;
     }
-    if (size >= 4) {
-        return 4;
+    if (size >= k_scalar_align_4_bytes) {
+        return k_scalar_align_4_bytes;
     }
-    if (size >= 2) {
-        return 2;
+    if (size >= k_scalar_align_2_bytes) {
+        return k_scalar_align_2_bytes;
     }
     return 1;
 }
@@ -303,6 +343,13 @@ inline constexpr PrimitiveMapping k_primitive_names[] = {
     {"f32", sema::TypeKind::f32},      {"f64", sema::TypeKind::f64},
 };
 
+// CEP:WHAT: Linear lookup of a declared struct entry by name id.
+// CEP:WHY: Layout records live in one vector shared by the lowering units; lookup is read-only.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns nullptr when no entry matches; callers emit a diagnostic.
+// CEP:ASSUMES: name ids are unique among declared structs.
+// CEP:COST: O(structs) per lookup.
+// CEP:EVIDENCE: exercised through struct layout cases in tests/unit/ir/tir_test.cpp.
 [[nodiscard]] inline auto find_struct(const std::vector<StructEntry>& structs,
                                       std::uint32_t name_id) noexcept -> const StructEntry* {
     for (const StructEntry& entry : structs) {
@@ -341,6 +388,13 @@ inline constexpr PrimitiveMapping k_primitive_names[] = {
     return -1;
 }
 
+// CEP:WHAT: Byte size of a TIR type, recursing through arrays and laid-out struct entries.
+// CEP:WHY: The size_of intrinsic and struct layout need one authoritative frontend size.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns 0 for over-deep recursion, unknown structs, or unknown kinds.
+// CEP:ASSUMES: nested structs are laid out already; depth is bounded by kMaxStructLayoutDepth.
+// CEP:COST: O(depth) for nested arrays, O(1) for scalars and structs.
+// CEP:EVIDENCE: exercised through struct layout cases in tests/unit/ir/tir_test.cpp.
 [[nodiscard]] inline auto tir_type_size(const TirType& type,
                                         const std::vector<StructEntry>& structs,
                                         std::uint32_t depth) noexcept -> std::uint64_t {
@@ -489,8 +543,8 @@ struct TirBuilder::FunctionState {
     std::vector<Scope> scopes;
     std::vector<DeferItem> defers;
     std::vector<LoopContext> loops;
-    std::uint32_t panic_block_ids[3] = {0, 0, 0};
-    bool panic_block_used[3] = {false, false, false};
+    std::uint32_t panic_block_ids[k_panic_reason_count] = {0, 0, 0};
+    bool panic_block_used[k_panic_reason_count] = {false, false, false};
 
     // --- diagnostics and value/block plumbing (tir_build.cpp).
     auto fail(core::DiagId id, const core::SourceRange& range) noexcept -> void;

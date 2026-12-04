@@ -175,6 +175,13 @@ constexpr CheckCase kCheckCases[] = {
 
 }
 
+// CEP:WHAT: runs every arena case in table order and prints one pass line per case plus the total.
+// CEP:WHY: the evidence contract is the printed pass count in deterministic table order.
+// CEP:STATUS: complete
+// CEP:FAILURE: a failed assertion inside a case aborts the program before the summary line prints.
+// CEP:ASSUMES: kCheckCases lists every case function of this program exactly once.
+// CEP:COST: one printf per case.
+// CEP:EVIDENCE: the "passed 6 arena cases" summary line of this binary.
 auto main() -> int {
     for (const CheckCase& entry : kCheckCases) {
         entry.run();

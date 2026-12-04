@@ -367,6 +367,96 @@
           "content": "# LEX-a01\n\n## Tier 1: Beginner\nExplains the function.\n\n## Tier 2: Silicon Reality\nExact cost model with measured counts.\n\n## Silent Failure Checklist\nFallbacks, truncation, wrapping, error codes.\n"
         }
       ]
+    },
+    {
+      "name": "magic_number_enum_member",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nenum class Color : int {\n    red = 0,\n    green = 2,\n};\nint main() { return 0; }\n"
+    },
+    {
+      "name": "magic_number_statement_join",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nconstexpr int k_width =\n    42;\nint main() { return k_width; }\n"
+    },
+    {
+      "name": "magic_number_own_statement",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nconstexpr int k_previous = 8;\nint width = 42;\nint main() { return width; }\n"
+    },
+    {
+      "name": "naming_type_using_namespace",
+      "rule": "CEP-LINT-NAMING-TYPE",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nusing namespace tether::detail;\nint main() { return 0; }\n"
+    },
+    {
+      "name": "naming_type_using_import",
+      "rule": "CEP-LINT-NAMING-TYPE",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nusing tether::core::SourceRange;\nint main() { return 0; }\n"
+    },
+    {
+      "name": "naming_type_using_alias",
+      "rule": "CEP-LINT-NAMING-TYPE",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nusing bad_alias = int;\nint main() { return 0; }\n"
+    },
+    {
+      "name": "naming_type_using_alias_ok",
+      "rule": "CEP-LINT-NAMING-TYPE",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nusing GoodAlias = int;\nint main() { return 0; }\n"
+    },
+    {
+      "name": "waiver_suppresses",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint main() {\n    int width = 42;\n    return width;\n}\n",
+      "extra_files": [
+        {
+          "path": ".cep/waivers/ok.json",
+          "content": "[{\"rule\": \"CEP-LINT-MAGIC-NUMBER\", \"path\": \"**\", \"reason\": \"pinned enum wire-format values under review\", \"owner\": \"AXIOMZERO2\", \"ticket\": \"CEP-W-001\", \"security_review\": \"reviewed CEP&CC 34.7\", \"performance_review\": \"reviewed CEP&CC 34.7\", \"expiration\": \"2099-12-31\"}]"
+        }
+      ]
+    },
+    {
+      "name": "waiver_wrong_rule",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint main() {\n    int width = 42;\n    return width;\n}\n",
+      "extra_files": [
+        {
+          "path": ".cep/waivers/other.json",
+          "content": "[{\"rule\": \"CEP-LINT-FUNC-BLOCK\", \"path\": \"**\", \"reason\": \"pinned enum wire-format values under review\", \"owner\": \"AXIOMZERO2\", \"ticket\": \"CEP-W-001\", \"security_review\": \"reviewed CEP&CC 34.7\", \"performance_review\": \"reviewed CEP&CC 34.7\", \"expiration\": \"2099-12-31\"}]"
+        }
+      ]
+    },
+    {
+      "name": "waiver_expired",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_boot": 9,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint main() {\n    int width = 42;\n    return width;\n}\n",
+      "extra_files": [
+        {
+          "path": ".cep/waivers/stale.json",
+          "content": "[{\"rule\": \"CEP-LINT-MAGIC-NUMBER\", \"path\": \"**\", \"reason\": \"pinned enum wire-format values under review\", \"owner\": \"AXIOMZERO2\", \"ticket\": \"CEP-W-001\", \"security_review\": \"reviewed CEP&CC 34.7\", \"performance_review\": \"reviewed CEP&CC 34.7\", \"expiration\": \"2000-01-01\"}]"
+        }
+      ]
+    },
+    {
+      "name": "waiver_missing_field",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_boot": 9,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint main() {\n    int width = 42;\n    return width;\n}\n",
+      "extra_files": [
+        {
+          "path": ".cep/waivers/bad.json",
+          "content": "[{\"rule\": \"CEP-LINT-MAGIC-NUMBER\", \"path\": \"**\"}]"
+        }
+      ]
     }
   ]
 }

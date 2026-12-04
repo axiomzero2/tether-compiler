@@ -16,6 +16,23 @@
 
 namespace tether::sema {
 
+namespace {
+
+// Stage ranges of the DiagId enumeration (core/diag.hpp); emit_diag assigns stages by range.
+constexpr std::uint32_t k_first_name_diag_id = 3001U;    // DiagId::name_undefined
+constexpr std::uint32_t k_last_name_diag_id = 3006U;     // DiagId::name_cycle
+constexpr std::uint32_t k_first_effect_diag_id = 6001U;  // DiagId::effect_missing
+constexpr std::uint32_t k_last_effect_diag_id = 6003U;   // DiagId::effect_operator_restriction
+constexpr std::uint32_t k_first_unsafe_diag_id = 8001U;  // DiagId::unsafe_outside_block
+constexpr std::uint32_t k_last_unsafe_diag_id = 8003U;   // DiagId::unsafe_wrong_authority
+constexpr std::uint32_t k_first_parse_diag_id = 2001U;   // DiagId::parse_missing_type_annotation
+constexpr std::uint32_t k_last_parse_diag_id = 2016U;    // DiagId::parse_nested_limit
+
+// The `?` unwrap shape: exactly two variants, one carrying the unwrapped payload (TTH-015).
+constexpr std::uint32_t k_result_variant_count = 2U;
+
+}
+
 // CEP:WHAT: Emits one diagnostic through the state sink and increments the error counter for errors.
 // CEP:WHY: Every stage funnels findings through one place so counting stays exact.
 // CEP:STATUS: complete
@@ -33,13 +50,17 @@ auto emit_diag(TypeCheckState& state, core::DiagId id, const core::SourceRange& 
         || id == core::DiagId::match_not_exhaustive || id == core::DiagId::match_unreachable_arm
         || id == core::DiagId::match_mixed_binding_modes || id == core::DiagId::loop_missing_break_value) {
         diagnostic.stage = core::Stage::match;
-    } else if (static_cast<std::uint32_t>(id) >= 3001U && static_cast<std::uint32_t>(id) <= 3006U) {
+    } else if (static_cast<std::uint32_t>(id) >= k_first_name_diag_id
+               && static_cast<std::uint32_t>(id) <= k_last_name_diag_id) {
         diagnostic.stage = core::Stage::name;
-    } else if (static_cast<std::uint32_t>(id) >= 6001U && static_cast<std::uint32_t>(id) <= 6003U) {
+    } else if (static_cast<std::uint32_t>(id) >= k_first_effect_diag_id
+               && static_cast<std::uint32_t>(id) <= k_last_effect_diag_id) {
         diagnostic.stage = core::Stage::effects;
-    } else if (static_cast<std::uint32_t>(id) >= 8001U && static_cast<std::uint32_t>(id) <= 8003U) {
+    } else if (static_cast<std::uint32_t>(id) >= k_first_unsafe_diag_id
+               && static_cast<std::uint32_t>(id) <= k_last_unsafe_diag_id) {
         diagnostic.stage = core::Stage::effects;
-    } else if (static_cast<std::uint32_t>(id) >= 2001U && static_cast<std::uint32_t>(id) <= 2016U) {
+    } else if (static_cast<std::uint32_t>(id) >= k_first_parse_diag_id
+               && static_cast<std::uint32_t>(id) <= k_last_parse_diag_id) {
         diagnostic.stage = core::Stage::parse;
     }
     if (diagnostic.severity == core::Severity::error) {
@@ -724,7 +745,7 @@ auto is_result_like(TypeCheckState& state, const Type* type, Type** unwrapped) n
         return false;
     }
     const EnumInfo* info = enum_by_decl_index(state, type->decl_index);
-    if (info == nullptr || info->variants.size() != 2U) {
+    if (info == nullptr || info->variants.size() != k_result_variant_count) {
         return false;
     }
     const EnumVariantInfo& first = info->variants[0];

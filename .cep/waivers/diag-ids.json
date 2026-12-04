@@ -1,0 +1,12 @@
+[
+  {
+    "rule": "CEP-LINT-MAGIC-NUMBER",
+    "path": "include/tether/core/diag.hpp",
+    "reason": "DiagId enumerators carry the stable diagnostic wire format of TTH-002 section 15.3; renumbering or constexpr indirection would break the documented conformance ids for no verification gain",
+    "owner": "AXIOMZERO2",
+    "ticket": "CEP-DIAGIDS-001",
+    "security_review": "no runtime effect; identifiers are compiler-internal and covered by diag_test",
+    "performance_review": "no runtime effect; compile-time constants only",
+    "expiration": "2027-06-30"
+  }
+]

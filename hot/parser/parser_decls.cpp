@@ -30,6 +30,26 @@ struct SeedEntry {
     const char* text;
 };
 
+// Arith offsets from kArithMethodBase (names.hpp prefix*8+op) and seeder/join scratch constants.
+constexpr std::uint32_t k_arith_base = builtin::kArithMethodBase, k_w_mul = 2U, k_w_div = 3U,
+    k_w_rem = 4U, k_w_shl = 5U, k_w_shr = 6U, k_c_add = 8U, k_c_sub = 9U, k_c_mul = 10U,
+    k_c_div = 11U, k_c_rem = 12U, k_c_shl = 13U, k_c_shr = 14U, k_s_add = 16U, k_s_sub = 17U,
+    k_s_mul = 18U, k_s_div = 19U, k_s_rem = 20U, k_s_shl = 21U, k_s_shr = 22U, k_o_add = 24U,
+    k_o_sub = 25U, k_o_mul = 26U, k_o_div = 27U, k_o_rem = 28U, k_o_shl = 29U, k_o_shr = 30U,
+    k_seed_scratch_bytes = 16U, k_seed_radix = 10U, k_marker_lead = 0x80U,
+    k_marker_unseeded = 0x81U, k_marker_dup = 0x82U, k_marker_bytes = 2U, k_join_sep = 2U;
+
+auto write_seed_marker(char* buffer, char tail, std::uint32_t id) noexcept -> const char* {
+    buffer[0] = static_cast<char>(k_marker_lead);
+    buffer[1] = tail;
+    std::size_t length = k_marker_bytes;
+    for (std::uint32_t value = id; value != 0U; value /= k_seed_radix) {
+        buffer[length] = static_cast<char>('0' + (value % k_seed_radix));
+        length += 1U;
+    }
+    return buffer;
+}
+
 // Canonical vocabulary in names.hpp declaration order; ids 130..132 (attributes)
 // are absent because attribute text maps directly to those constants.
 constexpr SeedEntry k_seed_entries[] = {
@@ -51,21 +71,21 @@ constexpr SeedEntry k_seed_entries[] = {
     {builtin::kMethodTruncInto, "trunc_into"}, {builtin::kMethodWrapInto, "wrap_into"},
     {builtin::kMethodSaturateInto, "saturate_into"}, {builtin::kMethodRoundInto, "round_into"},
     {builtin::kArithMethodBase + 0U, "wrapping_add"}, {builtin::kArithMethodBase + 1U, "wrapping_sub"},
-    {builtin::kArithMethodBase + 2U, "wrapping_mul"}, {builtin::kArithMethodBase + 3U, "wrapping_div"},
-    {builtin::kArithMethodBase + 4U, "wrapping_rem"}, {builtin::kArithMethodBase + 5U, "wrapping_shl"},
-    {builtin::kArithMethodBase + 6U, "wrapping_shr"},
-    {builtin::kArithMethodBase + 8U, "checked_add"}, {builtin::kArithMethodBase + 9U, "checked_sub"},
-    {builtin::kArithMethodBase + 10U, "checked_mul"}, {builtin::kArithMethodBase + 11U, "checked_div"},
-    {builtin::kArithMethodBase + 12U, "checked_rem"}, {builtin::kArithMethodBase + 13U, "checked_shl"},
-    {builtin::kArithMethodBase + 14U, "checked_shr"},
-    {builtin::kArithMethodBase + 16U, "saturating_add"}, {builtin::kArithMethodBase + 17U, "saturating_sub"},
-    {builtin::kArithMethodBase + 18U, "saturating_mul"}, {builtin::kArithMethodBase + 19U, "saturating_div"},
-    {builtin::kArithMethodBase + 20U, "saturating_rem"}, {builtin::kArithMethodBase + 21U, "saturating_shl"},
-    {builtin::kArithMethodBase + 22U, "saturating_shr"},
-    {builtin::kArithMethodBase + 24U, "overflowing_add"}, {builtin::kArithMethodBase + 25U, "overflowing_sub"},
-    {builtin::kArithMethodBase + 26U, "overflowing_mul"}, {builtin::kArithMethodBase + 27U, "overflowing_div"},
-    {builtin::kArithMethodBase + 28U, "overflowing_rem"}, {builtin::kArithMethodBase + 29U, "overflowing_shl"},
-    {builtin::kArithMethodBase + 30U, "overflowing_shr"},
+    {k_arith_base + k_w_mul, "wrapping_mul"}, {k_arith_base + k_w_div, "wrapping_div"},
+    {k_arith_base + k_w_rem, "wrapping_rem"}, {k_arith_base + k_w_shl, "wrapping_shl"},
+    {k_arith_base + k_w_shr, "wrapping_shr"},
+    {k_arith_base + k_c_add, "checked_add"}, {k_arith_base + k_c_sub, "checked_sub"},
+    {k_arith_base + k_c_mul, "checked_mul"}, {k_arith_base + k_c_div, "checked_div"},
+    {k_arith_base + k_c_rem, "checked_rem"}, {k_arith_base + k_c_shl, "checked_shl"},
+    {k_arith_base + k_c_shr, "checked_shr"},
+    {k_arith_base + k_s_add, "saturating_add"}, {k_arith_base + k_s_sub, "saturating_sub"},
+    {k_arith_base + k_s_mul, "saturating_mul"}, {k_arith_base + k_s_div, "saturating_div"},
+    {k_arith_base + k_s_rem, "saturating_rem"}, {k_arith_base + k_s_shl, "saturating_shl"},
+    {k_arith_base + k_s_shr, "saturating_shr"},
+    {k_arith_base + k_o_add, "overflowing_add"}, {k_arith_base + k_o_sub, "overflowing_sub"},
+    {k_arith_base + k_o_mul, "overflowing_mul"}, {k_arith_base + k_o_div, "overflowing_div"},
+    {k_arith_base + k_o_rem, "overflowing_rem"}, {k_arith_base + k_o_shl, "overflowing_shl"},
+    {k_arith_base + k_o_shr, "overflowing_shr"},
     {builtin::kTraitDrop, "Drop"}, {builtin::kTraitAdd, "Add"}, {builtin::kTraitSub, "Sub"},
     {builtin::kTraitMul, "Mul"}, {builtin::kTraitDiv, "Div"}, {builtin::kTraitRem, "Rem"},
     {builtin::kTraitBitAnd, "BitAnd"}, {builtin::kTraitBitOr, "BitOr"}, {builtin::kTraitBitXor, "BitXor"},
@@ -144,31 +164,14 @@ auto canonical_lifetime_id(const std::string_view name, const std::uint32_t text
 // CEP:COST: O(kFirstUserNameId * table size) startup scans plus one intern per slot; placeholders use bytes that valid source text can never contain.
 // CEP:EVIDENCE: parser_test asserts the first user identifier interns at exactly builtin::kFirstUserNameId and that builtin spellings resolve to their names.hpp ids.
 auto parser_seed_vocabulary(Interner& interner, BumpArena& arena) noexcept -> void {
-    char buffer[16];
+    char buffer[k_seed_scratch_bytes];
     for (std::uint32_t id = 1U; id < builtin::kFirstUserNameId; ++id) {
         const char* text = seed_text_for(id);
         if (text == nullptr) {
-            buffer[0] = static_cast<char>(0x80);
-            buffer[1] = static_cast<char>(0x81);
-            std::uint32_t value = id;
-            std::size_t length = 2U;
-            while (value != 0U) {
-                buffer[length] = static_cast<char>('0' + (value % 10U));
-                value /= 10U;
-                length += 1U;
-            }
-            text = buffer;
+            text = write_seed_marker(buffer, static_cast<char>(k_marker_unseeded), id);
         }
         if (interner.intern(text, arena) != id) {
-            buffer[0] = static_cast<char>(0x80);
-            buffer[1] = static_cast<char>(0x82);
-            std::uint32_t value = id;
-            std::size_t length = 2U;
-            while (value != 0U) {
-                buffer[length] = static_cast<char>('0' + (value % 10U));
-                value /= 10U;
-                length += 1U;
-            }
+            write_seed_marker(buffer, static_cast<char>(k_marker_dup), id);
             static_cast<void>(interner.intern(buffer, arena));
         }
     }
@@ -191,7 +194,7 @@ auto Parser::make_joined_id(std::uint32_t left, std::uint32_t right) noexcept ->
     total += a.size();
     buffer[total] = ':';
     buffer[total + 1] = ':';
-    total += 2;
+    total += k_join_sep;
     std::memcpy(buffer + total, b.data(), b.size());
     total += b.size();
     return interner_.intern(std::string_view(buffer, total), *arena_);

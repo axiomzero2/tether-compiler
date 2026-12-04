@@ -1,5 +1,5 @@
 // CEP:FILE: tests/unit/sema/borrow_test.cpp
-// CEP:WHAT: Assert-based unit tests for the cold ownership and borrowing checker (TOBA): loan exclusivity, move tracking, definite initialization, destruction obligations, and the ownership diagnostics of TTH-004 the checker enforces.
+// CEP:WHAT: Driver of the borrow unit suite: the shared harness definitions, the verdict helpers, the case table, and the pass-line main() of the cold ownership and borrowing checker (TOBA).
 // CEP:WHY: Every acceptance and rejection rule of TTH-004 that the borrow stage owns must be pinned by a named case; the suite is the evidence contract for the safety core of the pipeline.
 // CEP:CLASS: CC
 // CEP:STATUS: complete
@@ -18,6 +18,8 @@
 
 #include "../test_case.hpp"
 
+#include "borrow_cases.hpp"
+
 #include "tether/core/arena.hpp"
 #include "tether/core/diag.hpp"
 #include "tether/core/diag_sink.hpp"
@@ -25,19 +27,21 @@
 #include "tether/sema/names.hpp"
 #include "tether/sema/typecheck.hpp"
 
-namespace {
-
-namespace ast = tether::ast;
-namespace core = tether::core;
-namespace sema = tether::sema;
-namespace builtin = tether::sema::builtin;
+namespace tether::sema_test::borrow {
 
 // ---------------------------------------------------------------------------
-// Harness: name table, sink, fixture, builders.
+// Harness: name table and fixture builders.
 // ---------------------------------------------------------------------------
 
 // User identifiers intern at kFirstUserNameId and above (names.hpp); the table
 // hands out one stable id per spelling for the whole process run.
+// CEP:WHAT: interns one user identifier spelling and returns its stable process-wide name id.
+// CEP:WHY: stable ids keep every in-memory fixture deterministic across the process run.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; a repeated spelling returns the first id, so later ids never shift.
+// CEP:ASSUMES: builtin::kFirstUserNameId starts the user id range per names.hpp.
+// CEP:COST: O(table size) per lookup on a table of a few dozen spellings.
+// CEP:EVIDENCE: every builder and case in this file passes user_id results as name ids.
 auto user_id(const std::string& spelling) -> std::uint32_t {
     static std::vector<std::pair<std::string, std::uint32_t>> table;
     for (const std::pair<std::string, std::uint32_t>& entry : table) {
@@ -45,46 +49,21 @@ auto user_id(const std::string& spelling) -> std::uint32_t {
             return entry.second;
         }
     }
-    const std::uint32_t fresh = builtin::kFirstUserNameId + static_cast<std::uint32_t>(table.size());
+    const std::uint32_t fresh =
+        builtin::kFirstUserNameId + static_cast<std::uint32_t>(table.size());
     table.emplace_back(spelling, fresh);
     return fresh;
 }
 
-constexpr std::size_t kFixtureArenaBytes = 1U << 22U;
-
-struct Fixture {
-    std::vector<std::byte> storage{};
-    core::BumpArena arena{};
-    core::CountingSink sink{};
-
-    explicit Fixture(std::size_t bytes = kFixtureArenaBytes) : storage(bytes) {
-        arena.reserve(std::span<std::byte>(storage.data(), storage.size()));
-    }
-
-    [[nodiscard]] auto seen(core::DiagId id) const -> bool {
-        for (const core::Diagnostic& diagnostic : sink.diagnostics()) {
-            if (diagnostic.id == id) {
-                return true;
-            }
-        }
-        return false;
-    }
-};
-
-template <typename T>
-auto pointer_array(core::BumpArena& arena, const std::vector<T*>& items) noexcept -> T** {
-    if (items.empty()) {
-        return nullptr;
-    }
-    auto** out = static_cast<T**>(arena.allocate(items.size() * sizeof(T*), alignof(T*)));
-    for (std::size_t index = 0U; index < items.size(); index += 1U) {
-        out[index] = items[index];
-    }
-    return out;
-}
-
 // --- type expressions.
 
+// CEP:WHAT: builds a named-path type expression node in the fixture arena.
+// CEP:WHY: fixture type annotations must name a type the checker can resolve.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the fixture arena was reserved and outlives the returned node.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the u32, bool, and ref type shorthands of every case fixture.
 auto t_path(core::BumpArena& arena, std::uint32_t name) -> ast::TypeExpr* {
     ast::TypeExpr* type = arena.make<ast::TypeExpr>();
     type->kind = ast::NodeKind::type_path;
@@ -92,6 +71,13 @@ auto t_path(core::BumpArena& arena, std::uint32_t name) -> ast::TypeExpr* {
     return type;
 }
 
+// CEP:WHAT: builds a shared or mutable reference type over an element type.
+// CEP:WHY: the is_mut bit drives the shared-versus-exclusive loan classification.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the element type node was allocated in the same arena.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the shared_ref and mut_ref shorthands of the loan cases.
 auto t_ref(core::BumpArena& arena, ast::TypeExpr* element, bool is_mut) -> ast::TypeExpr* {
     ast::TypeExpr* type = arena.make<ast::TypeExpr>();
     type->kind = ast::NodeKind::type_ref;
@@ -100,6 +86,13 @@ auto t_ref(core::BumpArena& arena, ast::TypeExpr* element, bool is_mut) -> ast::
     return type;
 }
 
+// CEP:WHAT: builds the unit type used as the return type of fixture functions.
+// CEP:WHY: fixture functions need a concrete empty return type for the type checker.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the fixture arena was reserved before the call.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the return type of every d_fn fixture in this file.
 auto t_unit(core::BumpArena& arena) -> ast::TypeExpr* {
     ast::TypeExpr* type = arena.make<ast::TypeExpr>();
     type->kind = ast::NodeKind::type_unit;
@@ -108,32 +101,69 @@ auto t_unit(core::BumpArena& arena) -> ast::TypeExpr* {
 
 // --- expressions.
 
+// CEP:WHAT: allocates a bare expression node of the requested kind in the arena.
+// CEP:WHY: every expression builder in this file starts from this allocation path.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder sets only the kind and leaves payloads to callers.
+// CEP:ASSUMES: the fixture arena was reserved before the call.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: every e_* builder allocates its node through this helper.
 auto e_node(core::BumpArena& arena, ast::NodeKind kind) -> ast::Expr* {
     ast::Expr* expr = arena.make<ast::Expr>();
     expr->kind = kind;
     return expr;
 }
 
-auto e_literal(core::BumpArena& arena, std::uint64_t value, std::uint32_t suffix_id) -> ast::Expr* {
+// CEP:WHAT: builds an integer literal with a base kind and a type-suffix name id.
+// CEP:WHY: typed literals attach concrete integer types to the values of the fixtures.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the literal-kind layout matches the builtin encodings of names.hpp.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the e_u32 shorthand used by nearly every case.
+auto e_literal(core::BumpArena& arena, std::uint64_t value,
+                std::uint32_t suffix_id) -> ast::Expr* {
     ast::Expr* expr = e_node(arena, ast::NodeKind::expr_literal);
     expr->literal_kind = builtin::kLiteralBaseInteger | (suffix_id << builtin::kLiteralKindShift);
     expr->integer_value = value;
     return expr;
 }
 
+// CEP:WHAT: builds a boolean literal expression from the requested truth value.
+// CEP:WHY: branch conditions of the flow-sensitive cases need well-typed bool literals.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the true and false literal bases come from the builtin names.hpp table.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the if-condition fixtures of the branch cases.
 auto e_bool(core::BumpArena& arena, bool value) -> ast::Expr* {
     ast::Expr* expr = e_node(arena, ast::NodeKind::expr_literal);
     expr->literal_kind = value ? builtin::kLiteralBaseTrue : builtin::kLiteralBaseFalse;
     return expr;
 }
 
+// CEP:WHAT: builds an identifier expression that references one name id.
+// CEP:WHY: reads, borrows, moves, and callee names all travel as identifier nodes.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the name id comes from user_id or a builtin id in names.hpp.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: every case builds operands and callees through this helper.
 auto e_ident(core::BumpArena& arena, std::uint32_t name_id) -> ast::Expr* {
     ast::Expr* expr = e_node(arena, ast::NodeKind::expr_ident);
     expr->name_id = name_id;
     return expr;
 }
 
-auto e_call(core::BumpArena& arena, ast::Expr* callee, const std::vector<ast::Expr*>& args) -> ast::Expr* {
+// CEP:WHAT: builds a call expression with a callee and an argument pointer array.
+// CEP:WHY: borrow, borrow_mut, end_borrow, and reborrow appear as builtin calls in fixtures.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the argument nodes were built in the same arena before the call.
+// CEP:COST: one bump for the node plus one for a non-empty argument array.
+// CEP:EVIDENCE: the e_call_named callers of every loan and termination case.
+auto e_call(core::BumpArena& arena, ast::Expr* callee,
+            const std::vector<ast::Expr*>& args) -> ast::Expr* {
     ast::Expr* expr = e_node(arena, ast::NodeKind::expr_call);
     expr->callee = callee;
     expr->args = pointer_array(arena, args);
@@ -141,10 +171,18 @@ auto e_call(core::BumpArena& arena, ast::Expr* callee, const std::vector<ast::Ex
     return expr;
 }
 
-auto e_call_named(core::BumpArena& arena, std::uint32_t callee_id, const std::vector<ast::Expr*>& args) -> ast::Expr* {
+auto e_call_named(core::BumpArena& arena, std::uint32_t callee_id,
+                  const std::vector<ast::Expr*>& args) -> ast::Expr* {
     return e_call(arena, e_ident(arena, callee_id), args);
 }
 
+// CEP:WHAT: builds a field-access expression over a base expression and a field id.
+// CEP:WHY: reading through a field place tests the place tracking of the walk.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the base expression and the field id were built in the same arena.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the field read of case_conditional_destruction_boundary.
 auto e_field(core::BumpArena& arena, ast::Expr* base, std::uint32_t field_id) -> ast::Expr* {
     ast::Expr* expr = e_node(arena, ast::NodeKind::expr_field);
     expr->lhs = base;
@@ -152,6 +190,13 @@ auto e_field(core::BumpArena& arena, ast::Expr* base, std::uint32_t field_id) ->
     return expr;
 }
 
+// CEP:WHAT: builds a unary expression carrying an operator tag over one operand.
+// CEP:WHY: the move operator is how fixtures express explicit moves of owned values.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the operator tag matches the unary encoding the checkers decode.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the move fixtures of the use-after-move and move-of-borrowed cases.
 auto e_unary(core::BumpArena& arena, ast::UnaryOp op, ast::Expr* operand) -> ast::Expr* {
     ast::Expr* expr = e_node(arena, ast::NodeKind::expr_unary);
     expr->unary_op = static_cast<std::uint8_t>(op);
@@ -160,18 +205,39 @@ auto e_unary(core::BumpArena& arena, ast::UnaryOp op, ast::Expr* operand) -> ast
 }
 
 // The parser lowers the copy and drop keywords to these dedicated forms.
+// CEP:WHAT: builds the dedicated copy-form expression over one operand.
+// CEP:WHY: the walk treats the copy form as a read, so terminated handles are read through it.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the parser lowers copy to expr_copy with the operand in lhs.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the handle reads of the terminated-handle and conditional-destruction cases.
 auto e_copy(core::BumpArena& arena, ast::Expr* operand) -> ast::Expr* {
     ast::Expr* expr = e_node(arena, ast::NodeKind::expr_copy);
     expr->lhs = operand;
     return expr;
 }
 
+// CEP:WHAT: builds the dedicated drop-form expression over one operand.
+// CEP:WHY: drop is the explicit terminal action that discharges a destruction obligation.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the parser lowers drop to expr_drop with the operand in lhs.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the terminal actions of the destruction cases.
 auto e_drop(core::BumpArena& arena, ast::Expr* operand) -> ast::Expr* {
     ast::Expr* expr = e_node(arena, ast::NodeKind::expr_drop);
     expr->lhs = operand;
     return expr;
 }
 
+// CEP:WHAT: builds an if expression with a condition and one then block.
+// CEP:WHY: branch-shaped fixtures exercise the flow merge of loan and initialization states.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the condition expression and the block were built in the same arena.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the branch fixtures of the unterminated-loan and conditional-destruction cases.
 auto e_if(core::BumpArena& arena, ast::Expr* condition, ast::Block* then_body) -> ast::Expr* {
     ast::Expr* expr = e_node(arena, ast::NodeKind::expr_if);
     expr->lhs = condition;
@@ -179,8 +245,17 @@ auto e_if(core::BumpArena& arena, ast::Expr* condition, ast::Block* then_body) -
     return expr;
 }
 
+// CEP:ID: BORROW-107
+// CEP:WHAT: builds a struct literal from name/expression initializer pairs.
+// CEP:WHY: constructing the non-Copy struct is what creates the obligations the cases enforce.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the struct id and field ids refer to a struct declared in the same module.
+// CEP:COST: one bump per node and field pair plus the pointer array.
+// CEP:EVIDENCE: the Buffer fixtures of the ownership cases.
 auto e_struct_literal(core::BumpArena& arena, std::uint32_t struct_id,
-                      const std::vector<std::pair<std::uint32_t, ast::Expr*>>& fields) -> ast::Expr* {
+                      const std::vector<std::pair<std::uint32_t, ast::Expr*>>& fields)
+    -> ast::Expr* {
     ast::Expr* expr = e_node(arena, ast::NodeKind::expr_struct);
     expr->name_id = struct_id;
     std::vector<ast::Expr*> args{};
@@ -197,6 +272,13 @@ auto e_struct_literal(core::BumpArena& arena, std::uint32_t struct_id,
 
 // --- statements and declarations.
 
+// CEP:WHAT: builds a block node that holds a statement pointer array.
+// CEP:WHY: function bodies and branch bodies both arrive as blocks for the walk.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the statement nodes were allocated in the same arena.
+// CEP:COST: one bump for the node plus one for a non-empty statement array.
+// CEP:EVIDENCE: the body of every fixture function and every branch block.
 auto s_block(core::BumpArena& arena, const std::vector<ast::Node*>& statements) -> ast::Block* {
     ast::Block* block = arena.make<ast::Block>();
     block->kind = ast::NodeKind::block;
@@ -207,8 +289,15 @@ auto s_block(core::BumpArena& arena, const std::vector<ast::Node*>& statements) 
 
 // The parser emits let_stmt for let statements; the walk and checker treat it
 // as the VarDecl layout.
+// CEP:WHAT: builds a let-statement declaration with name, type, initializer, and mutability.
+// CEP:WHY: bindings are the substrate every loan, move, and initialization case builds on.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: let_stmt shares the VarDecl layout the walker and checkers decode.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the statement lists of nearly every case in this file.
 auto s_let(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* declared,
-           ast::Expr* initializer, bool is_mut = false) -> ast::Node* {
+           ast::Expr* initializer, bool is_mut) -> ast::Node* {
     ast::VarDecl* decl = arena.make<ast::VarDecl>();
     decl->kind = ast::NodeKind::let_stmt;
     decl->name_id = name_id;
@@ -219,7 +308,15 @@ auto s_let(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* declare
 }
 
 // `let _: Type = value;` records the explicit-discard form.
-auto s_let_underscore(core::BumpArena& arena, ast::TypeExpr* declared, ast::Expr* initializer) -> ast::Node* {
+// CEP:WHAT: builds the let-underscore declaration that marks an explicit discard.
+// CEP:WHY: the obligation boundary of the discard form is pinned by its own rejection case.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: is_let_underscore is the only marker the walk needs for the discard form.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: case_let_underscore_obligation_reject of this file.
+auto s_let_underscore(core::BumpArena& arena, ast::TypeExpr* declared,
+                      ast::Expr* initializer) -> ast::Node* {
     ast::VarDecl* decl = arena.make<ast::VarDecl>();
     decl->kind = ast::NodeKind::let_stmt;
     decl->is_let_underscore = true;
@@ -230,12 +327,26 @@ auto s_let_underscore(core::BumpArena& arena, ast::TypeExpr* declared, ast::Expr
 
 // Terminated expression statements arrive as expr_stmt wrappers with the
 // payload in lhs (the parser contract shared with the walker).
+// CEP:WHAT: wraps one expression payload into an expr_stmt statement node.
+// CEP:WHY: statement-position expressions must carry the wrapper the walker decodes.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the parser stores the statement payload in lhs for expr_stmt nodes.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the end_borrow and drop statements of the termination cases.
 auto s_expr_stmt(core::BumpArena& arena, ast::Expr* payload) -> ast::Node* {
     ast::Expr* wrapper = e_node(arena, ast::NodeKind::expr_stmt);
     wrapper->lhs = payload;
     return wrapper;
 }
 
+// CEP:WHAT: builds one struct field declaration with a name id and a type.
+// CEP:WHY: the declared field order fixes the layout the struct literals construct.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the type node was allocated in the same arena.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the d_struct callers that build the shared non-Copy struct.
 auto d_field(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* type) -> ast::Field* {
     ast::Field* field = arena.make<ast::Field>();
     field->kind = ast::NodeKind::field;
@@ -244,6 +355,13 @@ auto d_field(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* type)
     return field;
 }
 
+// CEP:WHAT: builds a struct declaration from a name id and name/type field pairs.
+// CEP:WHY: the one non-Copy struct is what makes the owned values of the cases destructible.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the field pairs are few and the fixture arena outlives the declaration.
+// CEP:COST: one bump per field plus the node and the pointer array.
+// CEP:EVIDENCE: owned_struct_items of the ownership cases.
 auto d_struct(core::BumpArena& arena, std::uint32_t name_id,
               const std::vector<std::pair<std::uint32_t, ast::TypeExpr*>>& fields) -> ast::Node* {
     ast::StructDecl* decl = arena.make<ast::StructDecl>();
@@ -258,6 +376,13 @@ auto d_struct(core::BumpArena& arena, std::uint32_t name_id,
     return decl;
 }
 
+// CEP:WHAT: builds a function declaration with a name, return type, and body block.
+// CEP:WHY: every fixture wraps its statements in one main-like function the checkers walk.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the body block and the return type were allocated in the same arena.
+// CEP:COST: one arena bump per node.
+// CEP:EVIDENCE: the single fixture function of every case in this file.
 auto d_fn(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* return_type,
           ast::Block* body) -> ast::Node* {
     ast::FnDecl* decl = arena.make<ast::FnDecl>();
@@ -268,6 +393,13 @@ auto d_fn(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* return_t
     return decl;
 }
 
+// CEP:WHAT: builds a module node that holds a top-level item pointer array.
+// CEP:WHY: the checkers run per module, so every fixture needs one module root.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the builder only fills node fields and runs no assertion.
+// CEP:ASSUMES: the item nodes were allocated in the same arena.
+// CEP:COST: one bump for the node plus one for a non-empty item array.
+// CEP:EVIDENCE: the module passed to every expect_* verdict call in this file.
 auto make_module(core::BumpArena& arena, const std::vector<ast::Node*>& items) -> ast::Module* {
     ast::Module* module = arena.make<ast::Module>();
     module->kind = ast::NodeKind::module;
@@ -278,14 +410,22 @@ auto make_module(core::BumpArena& arena, const std::vector<ast::Node*>& items) -
 
 // --- shorthand types and literals.
 
-auto u32_type(core::BumpArena& arena) -> ast::TypeExpr* { return t_path(arena, builtin::kTypeU32); }
-auto bool_type(core::BumpArena& arena) -> ast::TypeExpr* { return t_path(arena, builtin::kTypeBool); }
+auto u32_type(core::BumpArena& arena) -> ast::TypeExpr* {
+    return t_path(arena, builtin::kTypeU32);
+}
+auto bool_type(core::BumpArena& arena) -> ast::TypeExpr* {
+    return t_path(arena, builtin::kTypeBool);
+}
 auto e_u32(core::BumpArena& arena, std::uint64_t value) -> ast::Expr* {
     return e_literal(arena, value, builtin::kTypeU32);
 }
 
-auto shared_ref(core::BumpArena& arena) -> ast::TypeExpr* { return t_ref(arena, u32_type(arena), false); }
-auto mut_ref(core::BumpArena& arena) -> ast::TypeExpr* { return t_ref(arena, u32_type(arena), true); }
+auto shared_ref(core::BumpArena& arena) -> ast::TypeExpr* {
+    return t_ref(arena, u32_type(arena), false);
+}
+auto mut_ref(core::BumpArena& arena) -> ast::TypeExpr* {
+    return t_ref(arena, u32_type(arena), true);
+}
 
 // One non-Copy struct declaration shared by the ownership cases.
 auto owned_struct_items(Fixture& fixture, std::uint32_t struct_id, std::uint32_t field_id)
@@ -299,6 +439,12 @@ auto owned_struct_items(Fixture& fixture, std::uint32_t struct_id, std::uint32_t
 
 // CEP:ID: TEST-1
 // CEP:WHAT: A clean program passes the type checker and the ownership walk with zero diagnostics.
+// CEP:WHY: accept cases pin that the borrow stage never rejects conforming programs.
+// CEP:STATUS: complete
+// CEP:FAILURE: a failed assert aborts the binary (-UNDEBUG) after printing unexpected diagnostics.
+// CEP:ASSUMES: the fixture type-checks first, so any diagnostic seen belongs to the borrow stage.
+// CEP:COST: one type-check pass and one borrow pass over a small fixture.
+// CEP:EVIDENCE: the zero-diagnostic asserts here; the accept cases listed in the case table.
 auto expect_accept(Fixture& fixture, ast::Module& module) -> void {
     sema::TypeChecker checker(fixture.arena, fixture.sink);
     const bool accepted = checker.check(module);
@@ -325,6 +471,12 @@ auto expect_accept(Fixture& fixture, ast::Module& module) -> void {
 
 // CEP:ID: TEST-2
 // CEP:WHAT: The borrow stage rejects a type-clean program with the named ownership diagnostic.
+// CEP:WHY: each rejection rule of TTH-004 must surface as its own diagnostic id.
+// CEP:STATUS: complete
+// CEP:FAILURE: a failed assert aborts the binary (-UNDEBUG) after printing expected and seen ids.
+// CEP:ASSUMES: the type checker accepted the fixture first, so only the borrow stage can reject.
+// CEP:COST: one type-check pass and one borrow pass over a small fixture.
+// CEP:EVIDENCE: the rejection and id-presence asserts; listed in the case table of the test main.
 auto expect_borrow_reject(Fixture& fixture, ast::Module& module, core::DiagId id) -> void {
     sema::TypeChecker checker(fixture.arena, fixture.sink);
     const bool accepted = checker.check(module);
@@ -346,6 +498,12 @@ auto expect_borrow_reject(Fixture& fixture, ast::Module& module, core::DiagId id
 }
 
 // CEP:WHAT: The type checker rejects a program with the named diagnostic; the borrow stage never runs (pipeline order).
+// CEP:WHY: the fixed pipeline order means a type rejection never leaks into borrow verdicts.
+// CEP:STATUS: complete
+// CEP:FAILURE: a failed assert aborts the binary (-UNDEBUG) after printing expected and seen ids.
+// CEP:ASSUMES: the fixture is type-invalid only, with the named diagnostic among its failures.
+// CEP:COST: one type-check pass over a small fixture.
+// CEP:EVIDENCE: the rejection and id-presence asserts; listed in the case table of the test main.
 auto expect_type_reject(Fixture& fixture, ast::Module& module, core::DiagId id) -> void {
     sema::TypeChecker checker(fixture.arena, fixture.sink);
     const bool accepted = checker.check(module);
@@ -358,355 +516,6 @@ auto expect_type_reject(Fixture& fixture, ast::Module& module, core::DiagId id) 
     assert(!accepted);
     assert(fixture.seen(id));
     assert(checker.error_count() != 0U);
-}
-
-// ---------------------------------------------------------------------------
-// Cases.
-// ---------------------------------------------------------------------------
-
-// CEP:ID: TEST-3
-// CEP:WHAT: Two shared loans over one place coexist; both handles terminate cleanly.
-void case_shared_loans_coexist_accept() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    const std::uint32_t r = user_id("r");
-    const std::uint32_t s = user_id("s");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U)),
-        s_let(fx.arena, r, shared_ref(fx.arena), e_call_named(fx.arena, builtin::kFnBorrow, {e_ident(fx.arena, x)})),
-        s_let(fx.arena, s, shared_ref(fx.arena), e_call_named(fx.arena, builtin::kFnBorrow, {e_ident(fx.arena, x)})),
-        s_expr_stmt(fx.arena, e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, r)})),
-        s_expr_stmt(fx.arena, e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, s)})),
-    };
-    ast::Node* main_fn = d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_accept(fx, *make_module(fx.arena, {main_fn}));
-}
-
-// CEP:ID: TEST-4
-// CEP:WHAT: An exclusive loan over a place with an active shared loan is a borrow conflict.
-void case_shared_exclusive_conflict_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    const std::uint32_t r = user_id("r");
-    const std::uint32_t m = user_id("m");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U), true),
-        s_let(fx.arena, r, shared_ref(fx.arena), e_call_named(fx.arena, builtin::kFnBorrow, {e_ident(fx.arena, x)})),
-        s_let(fx.arena, m, mut_ref(fx.arena), e_call_named(fx.arena, builtin::kFnBorrowMut, {e_ident(fx.arena, x)})),
-    };
-    ast::Node* main_fn = d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_borrow_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::borrow_conflict);
-}
-
-// CEP:ID: TEST-5
-// CEP:WHAT: A second exclusive loan over the same place is a borrow conflict.
-void case_exclusive_exclusive_conflict_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    const std::uint32_t m_first = user_id("m1");
-    const std::uint32_t m_second = user_id("m2");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U), true),
-        s_let(fx.arena, m_first, mut_ref(fx.arena),
-              e_call_named(fx.arena, builtin::kFnBorrowMut, {e_ident(fx.arena, x)})),
-        s_let(fx.arena, m_second, mut_ref(fx.arena),
-              e_call_named(fx.arena, builtin::kFnBorrowMut, {e_ident(fx.arena, x)})),
-    };
-    ast::Node* main_fn = d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_borrow_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::borrow_conflict);
-}
-
-// CEP:ID: TEST-6
-// CEP:WHAT: A second explicit move of the same owned value is a use after move.
-void case_use_after_move_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t buffer = user_id("Buffer");
-    const std::uint32_t data = user_id("data");
-    const std::uint32_t b = user_id("b");
-    const std::uint32_t c = user_id("c");
-    const std::uint32_t d = user_id("d");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, b, t_path(fx.arena, buffer),
-              e_struct_literal(fx.arena, buffer, {{data, e_u32(fx.arena, 1U)}})),
-        s_let(fx.arena, c, t_path(fx.arena, buffer),
-              e_unary(fx.arena, ast::UnaryOp::move_, e_ident(fx.arena, b))),
-        s_let(fx.arena, d, t_path(fx.arena, buffer),
-              e_unary(fx.arena, ast::UnaryOp::move_, e_ident(fx.arena, b))),
-    };
-    std::vector<ast::Node*> items = owned_struct_items(fx, buffer, data);
-    items.push_back(d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements)));
-    expect_borrow_reject(fx, *make_module(fx.arena, items), core::DiagId::use_after_move);
-}
-
-// CEP:ID: TEST-7
-// CEP:WHAT: An exclusive loan created in a branch and never terminated blocks later loans on the owner past the join.
-void case_unterminated_branch_loan_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    const std::uint32_t c = user_id("c");
-    const std::uint32_t m = user_id("m");
-    const std::uint32_t r = user_id("r");
-    std::vector<ast::Node*> branch{
-        s_let(fx.arena, m, mut_ref(fx.arena),
-              e_call_named(fx.arena, builtin::kFnBorrowMut, {e_ident(fx.arena, x)})),
-    };
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U), true),
-        s_let(fx.arena, c, bool_type(fx.arena), e_bool(fx.arena, true)),
-        e_if(fx.arena, e_ident(fx.arena, c), s_block(fx.arena, branch)),
-        s_let(fx.arena, r, shared_ref(fx.arena), e_call_named(fx.arena, builtin::kFnBorrow, {e_ident(fx.arena, x)})),
-    };
-    ast::Node* main_fn = d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_borrow_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::borrow_conflict);
-}
-
-// CEP:ID: TEST-8
-// CEP:WHAT: Reading a handle after its loan was terminated reports an uninitialized read.
-void case_terminated_handle_read_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    const std::uint32_t r = user_id("r");
-    const std::uint32_t y = user_id("y");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U)),
-        s_let(fx.arena, r, shared_ref(fx.arena), e_call_named(fx.arena, builtin::kFnBorrow, {e_ident(fx.arena, x)})),
-        s_expr_stmt(fx.arena, e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, r)})),
-        s_let(fx.arena, y, shared_ref(fx.arena), e_copy(fx.arena, e_ident(fx.arena, r))),
-    };
-    ast::Node* main_fn = d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_borrow_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::use_uninitialized);
-}
-
-// CEP:ID: TEST-9
-// CEP:WHAT: Destroying the same owned value twice is a double destruction.
-void case_double_destruction_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t buffer = user_id("Buffer");
-    const std::uint32_t data = user_id("data");
-    const std::uint32_t b = user_id("b");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, b, t_path(fx.arena, buffer),
-              e_struct_literal(fx.arena, buffer, {{data, e_u32(fx.arena, 1U)}})),
-        s_expr_stmt(fx.arena, e_drop(fx.arena, e_ident(fx.arena, b))),
-        s_expr_stmt(fx.arena, e_drop(fx.arena, e_ident(fx.arena, b))),
-    };
-    std::vector<ast::Node*> items = owned_struct_items(fx, buffer, data);
-    items.push_back(d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements)));
-    expect_borrow_reject(fx, *make_module(fx.arena, items), core::DiagId::double_destruction);
-}
-
-// CEP:ID: TEST-10
-// CEP:WHAT: A non-Copy owned binding that reaches scope exit without a terminal action is missing its destruction.
-void case_missing_destruction_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t buffer = user_id("Buffer");
-    const std::uint32_t data = user_id("data");
-    const std::uint32_t b = user_id("b");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, b, t_path(fx.arena, buffer),
-              e_struct_literal(fx.arena, buffer, {{data, e_u32(fx.arena, 1U)}})),
-    };
-    std::vector<ast::Node*> items = owned_struct_items(fx, buffer, data);
-    items.push_back(d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements)));
-    expect_borrow_reject(fx, *make_module(fx.arena, items), core::DiagId::missing_destruction);
-}
-
-// CEP:ID: TEST-11
-// CEP:WHAT: Destruction obligations are enforced on straight-line exits today; a drop on one branch only leaves the merged maybe-destroyed state, and reading that value afterwards is the enforced rejection.
-void case_conditional_destruction_boundary() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t buffer = user_id("Buffer");
-    const std::uint32_t data = user_id("data");
-    const std::uint32_t b = user_id("b");
-    const std::uint32_t c = user_id("c");
-    const std::uint32_t y = user_id("y");
-    std::vector<ast::Node*> branch{
-        s_expr_stmt(fx.arena, e_drop(fx.arena, e_ident(fx.arena, b))),
-    };
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, c, bool_type(fx.arena), e_bool(fx.arena, true)),
-        s_let(fx.arena, b, t_path(fx.arena, buffer),
-              e_struct_literal(fx.arena, buffer, {{data, e_u32(fx.arena, 1U)}})),
-        e_if(fx.arena, e_ident(fx.arena, c), s_block(fx.arena, branch)),
-    };
-    std::vector<ast::Node*> items = owned_struct_items(fx, buffer, data);
-    items.push_back(d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements)));
-    // The branch-conditional drop alone is accepted today: the walk discharges
-    // obligations at scope exit, and the merged maybe-destroyed state does not
-    // raise a missing-destruction finding (straight-line enforcement only).
-    expect_accept(fx, *make_module(fx.arena, items));
-
-    Fixture strict;
-    std::vector<ast::Node*> branch_strict{
-        s_expr_stmt(strict.arena, e_drop(strict.arena, e_ident(strict.arena, b))),
-    };
-    std::vector<ast::Node*> statements_strict{
-        s_let(strict.arena, c, bool_type(strict.arena), e_bool(strict.arena, true)),
-        s_let(strict.arena, b, t_path(strict.arena, buffer),
-              e_struct_literal(strict.arena, buffer, {{data, e_u32(strict.arena, 1U)}})),
-        e_if(strict.arena, e_ident(strict.arena, c), s_block(strict.arena, branch_strict)),
-        s_let(strict.arena, y, u32_type(strict.arena),
-              e_copy(strict.arena, e_field(strict.arena, e_ident(strict.arena, b), data))),
-    };
-    std::vector<ast::Node*> items_strict = owned_struct_items(strict, buffer, data);
-    items_strict.push_back(d_fn(strict.arena, main, t_unit(strict.arena), s_block(strict.arena, statements_strict)));
-    expect_borrow_reject(strict, *make_module(strict.arena, items_strict), core::DiagId::use_uninitialized);
-}
-
-// CEP:ID: TEST-12
-// CEP:WHAT: drop(value) is the explicit terminal action: the binding discharges without diagnostics.
-void case_drop_terminates_accept() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t buffer = user_id("Buffer");
-    const std::uint32_t data = user_id("data");
-    const std::uint32_t b = user_id("b");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, b, t_path(fx.arena, buffer),
-              e_struct_literal(fx.arena, buffer, {{data, e_u32(fx.arena, 1U)}})),
-        s_expr_stmt(fx.arena, e_drop(fx.arena, e_ident(fx.arena, b))),
-    };
-    std::vector<ast::Node*> items = owned_struct_items(fx, buffer, data);
-    items.push_back(d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements)));
-    expect_accept(fx, *make_module(fx.arena, items));
-}
-
-// CEP:ID: TEST-13
-// CEP:WHAT: The let-underscore discard form is pinned at today's enforcement boundary: the walk still binds a slot for the underscore, so the value and the binding both keep their destruction obligations.
-void case_let_underscore_obligation_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t buffer = user_id("Buffer");
-    const std::uint32_t data = user_id("data");
-    const std::uint32_t b = user_id("b");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, b, t_path(fx.arena, buffer),
-              e_struct_literal(fx.arena, buffer, {{data, e_u32(fx.arena, 1U)}})),
-        s_let_underscore(fx.arena, t_path(fx.arena, buffer), e_ident(fx.arena, b)),
-    };
-    std::vector<ast::Node*> items = owned_struct_items(fx, buffer, data);
-    items.push_back(d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements)));
-    expect_borrow_reject(fx, *make_module(fx.arena, items), core::DiagId::missing_destruction);
-}
-
-// CEP:ID: TEST-14
-// CEP:WHAT: Sequential loans that end before the next exclusive opens are all accepted.
-void case_sequential_loans_accept() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    const std::uint32_t r = user_id("r");
-    const std::uint32_t m = user_id("m");
-    const std::uint32_t r2 = user_id("r2");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U), true),
-        s_let(fx.arena, r, shared_ref(fx.arena), e_call_named(fx.arena, builtin::kFnBorrow, {e_ident(fx.arena, x)})),
-        s_expr_stmt(fx.arena, e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, r)})),
-        s_let(fx.arena, m, mut_ref(fx.arena), e_call_named(fx.arena, builtin::kFnBorrowMut, {e_ident(fx.arena, x)})),
-        s_expr_stmt(fx.arena, e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, m)})),
-        s_let(fx.arena, r2, shared_ref(fx.arena), e_call_named(fx.arena, builtin::kFnBorrow, {e_ident(fx.arena, x)})),
-        s_expr_stmt(fx.arena, e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, r2)})),
-    };
-    ast::Node* main_fn = d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_accept(fx, *make_module(fx.arena, {main_fn}));
-}
-
-// CEP:ID: TEST-15
-// CEP:WHAT: Moving a place while a loan on it is active is a move of a borrowed value.
-void case_move_of_borrowed_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t buffer = user_id("Buffer");
-    const std::uint32_t data = user_id("data");
-    const std::uint32_t b = user_id("b");
-    const std::uint32_t r = user_id("r");
-    const std::uint32_t c = user_id("c");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, b, t_path(fx.arena, buffer),
-              e_struct_literal(fx.arena, buffer, {{data, e_u32(fx.arena, 1U)}})),
-        s_let(fx.arena, r, t_ref(fx.arena, t_path(fx.arena, buffer), false),
-              e_call_named(fx.arena, builtin::kFnBorrow, {e_ident(fx.arena, b)})),
-        s_let(fx.arena, c, t_path(fx.arena, buffer),
-              e_unary(fx.arena, ast::UnaryOp::move_, e_ident(fx.arena, b))),
-    };
-    std::vector<ast::Node*> items = owned_struct_items(fx, buffer, data);
-    items.push_back(d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements)));
-    expect_borrow_reject(fx, *make_module(fx.arena, items), core::DiagId::move_of_borrowed);
-}
-
-// CEP:ID: TEST-16
-// CEP:WHAT: A reborrow derives a child loan from the parent handle and both terminate cleanly.
-void case_reborrow_chain_accept() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    const std::uint32_t r = user_id("r");
-    const std::uint32_t r2 = user_id("r2");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U)),
-        s_let(fx.arena, r, shared_ref(fx.arena), e_call_named(fx.arena, builtin::kFnBorrow, {e_ident(fx.arena, x)})),
-        s_let(fx.arena, r2, shared_ref(fx.arena), e_call_named(fx.arena, builtin::kFnReborrow, {e_ident(fx.arena, r)})),
-        s_expr_stmt(fx.arena, e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, r2)})),
-        s_expr_stmt(fx.arena, e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, r)})),
-    };
-    ast::Node* main_fn = d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_accept(fx, *make_module(fx.arena, {main_fn}));
-}
-
-// CEP:ID: TEST-17
-// CEP:WHAT: Binding the same name twice is rejected as shadowing.
-void case_shadowing_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U)),
-        s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U)),
-    };
-    ast::Node* main_fn = d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_type_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::shadowing);
-}
-
-// CEP:ID: TEST-18
-// CEP:WHAT: A non-Copy value in statement position without an explicit terminal action is an unused owned value.
-void case_unused_owned_value_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t buffer = user_id("Buffer");
-    const std::uint32_t data = user_id("data");
-    const std::uint32_t b = user_id("b");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, b, t_path(fx.arena, buffer),
-              e_struct_literal(fx.arena, buffer, {{data, e_u32(fx.arena, 1U)}})),
-        s_expr_stmt(fx.arena, e_ident(fx.arena, b)),
-    };
-    std::vector<ast::Node*> items = owned_struct_items(fx, buffer, data);
-    items.push_back(d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements)));
-    expect_type_reject(fx, *make_module(fx.arena, items), core::DiagId::unused_owned_value);
-}
-
-// CEP:ID: TEST-19
-// CEP:WHAT: Reading a binding whose let carries no initializer reports an uninitialized read.
-void case_uninitialized_let_read_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    const std::uint32_t y = user_id("y");
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, x, u32_type(fx.arena), nullptr),
-        s_let(fx.arena, y, u32_type(fx.arena), e_copy(fx.arena, e_ident(fx.arena, x))),
-    };
-    ast::Node* main_fn = d_fn(fx.arena, main, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_borrow_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::use_uninitialized);
 }
 
 const tether::test::CheckCase kCheckCases[] = {
@@ -729,8 +538,17 @@ const tether::test::CheckCase kCheckCases[] = {
     {"uninitialized_let_read_reject", case_uninitialized_let_read_reject},
 };
 
-}
+} // namespace tether::sema_test::borrow
 
+using tether::sema_test::borrow::kCheckCases;
+
+// CEP:WHAT: runs every case in the case table and prints one pass line per case.
+// CEP:WHY: the case table is the evidence contract; its pass lines are the visible proof.
+// CEP:STATUS: complete
+// CEP:FAILURE: a failing assert aborts the binary through the standard assert path (-UNDEBUG).
+// CEP:ASSUMES: case functions never throw; assert is active because tests build with -UNDEBUG.
+// CEP:COST: constant per case over seventeen small in-memory cases.
+// CEP:EVIDENCE: the pass lines of the run; exit zero means every case in the table ran.
 auto main() -> int {
     for (const tether::test::CheckCase& entry : kCheckCases) {
         entry.run();
@@ -741,4 +559,3 @@ auto main() -> int {
 }
 
 // CEP:ID: TEST-100
-

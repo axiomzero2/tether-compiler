@@ -28,6 +28,7 @@ constexpr int kBootType = 5;
 constexpr int kBootCheck = 6;
 constexpr int kBootSeverity = 7;
 constexpr int kBootRegex = 8;
+constexpr int kBootWaiver = 9;
 
 // Lint severities are the violation classes 0..3 of section 34.2.
 constexpr std::size_t kSeverityLevels = 4;
@@ -234,14 +235,40 @@ bool read_file(const std::string& path, std::string& out_content,
                BootError& out_boot);
 
 // Runs every configured check over the scanned files. Cross-file rules
-// (document coverage and the Rosetta policy) run once per invocation.
+// (document coverage and the Rosetta policy) run once per invocation. Waivers
+// of the scan root's .cep/waivers/ directory are validated up front (an expired
+// waiver is a bootstrap failure) and applied to the findings: suppressed
+// findings move to out_waived so the caller can print every suppression.
 bool run_checks(const Config& config, const std::vector<SourceFile>& files,
                 const std::string& scan_root, std::vector<Finding>& out_findings,
-                BootError& out_boot);
+                std::vector<Finding>& out_waived, BootError& out_boot);
 
 // Sorts findings by the configured key list (file, line, rule, message).
 void sort_findings(std::vector<Finding>& findings,
                    const std::vector<std::string>& keys);
+
+// One validated emergency waiver of chapter 34.7: every mandatory field is a
+// nonempty string and expiration is a YYYY-MM-DD date of today or later.
+struct Waiver {
+    std::string rule;
+    std::string path;
+    std::string reason;
+    std::string owner;
+    std::string ticket;
+    std::string security_review;
+    std::string performance_review;
+    std::string expiration;
+};
+
+// Loads every JSON waiver file of one directory in sorted order. A missing
+// directory yields an empty list and success; a malformed file, a missing
+// mandatory field, or an expired date fails with the waiver bootstrap code.
+bool load_waivers(const std::string& directory, const std::string& today,
+                  std::vector<Waiver>& out_waivers, BootError& out_boot);
+
+// Reports whether one finding is suppressed by a validated waiver: the rule
+// key must match exactly and the file must match the waiver's path glob.
+bool finding_waived(const std::vector<Waiver>& waivers, const Finding& finding);
 
 } // namespace cep_lint
 

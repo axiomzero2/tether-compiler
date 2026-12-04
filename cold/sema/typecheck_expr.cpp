@@ -42,6 +42,11 @@ auto is_place_expression(const ast::Expr& expr) noexcept -> bool {
 
 namespace {
 
+// Expr::flags bits of the secondary unsafe-authority encoding (names.hpp authorities).
+constexpr std::uint32_t k_expr_flag_authority_memory = 0x1U;
+constexpr std::uint32_t k_expr_flag_authority_hardware = 0x2U;
+constexpr std::uint32_t k_expr_flag_authority_privileged = 0x4U;
+
 // CEP:WHAT: Types one binary operation: same-type numeric operands, boolean logic, and comparisons.
 // CEP:WHY: No implicit numeric conversion exists; mixed signedness is rejected at the operator.
 // CEP:STATUS: complete
@@ -608,13 +613,13 @@ auto check_expression(TypeCheckState& state, const ast::Expr& expr, const Type* 
         // Authority arrives in Expr::literal_kind per names.hpp; the parser may also
         // record it in Expr::flags, so both encodings feed the same mask.
         std::uint32_t authority = builtin::authority_mask_for(expr.literal_kind);
-        if ((expr.flags & 0x1U) != 0U) {
+        if ((expr.flags & k_expr_flag_authority_memory) != 0U) {
             authority |= builtin::kEffectAuthorityMemoryBit;
         }
-        if ((expr.flags & 0x2U) != 0U) {
+        if ((expr.flags & k_expr_flag_authority_hardware) != 0U) {
             authority |= builtin::kEffectAuthorityHardwareBit;
         }
-        if ((expr.flags & 0x4U) != 0U) {
+        if ((expr.flags & k_expr_flag_authority_privileged) != 0U) {
             authority |= builtin::kEffectAuthorityPrivilegedBit;
         }
         const std::uint32_t previous = state.unsafe_context;

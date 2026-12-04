@@ -60,6 +60,8 @@ inline constexpr std::uint32_t kMaxWalkDepth = 64U;
 inline constexpr std::uint32_t kMaxShapeDepth = 16U;
 inline constexpr std::uint32_t kMaxLoopPasses = 2U;
 inline constexpr std::uint32_t kMaxWalkSteps = 200000U;
+inline constexpr std::uint32_t k_loan_budget = 4096U;
+inline constexpr std::uint32_t k_place_budget = 8192U;
 
 struct PlaceStep {
     bool is_index = false;
@@ -121,8 +123,8 @@ struct BorrowState {
     tether::core::BumpArena* arena = nullptr;
     tether::core::DiagSink* sink = nullptr;
     std::uint32_t errors = 0;
-    std::uint32_t loan_budget = 4096U;
-    std::uint32_t place_budget = 8192U;
+    std::uint32_t loan_budget = k_loan_budget;
+    std::uint32_t place_budget = k_place_budget;
 
     std::vector<StructEntry> structs{};
     std::vector<EnumEntry> enums{};

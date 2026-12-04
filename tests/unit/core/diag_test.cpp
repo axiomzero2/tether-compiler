@@ -24,6 +24,8 @@ constexpr std::uint32_t kOffsetTwenty = 20U;
 constexpr std::uint32_t kOffsetThirty = 30U;
 constexpr std::size_t kTwoRecords = 2U;
 constexpr std::size_t kThreeRecords = 3U;
+constexpr std::size_t kFourRecords = 4U;
+constexpr std::size_t kThirdRecordIndex = 2U;
 constexpr std::size_t kOverflowSpareCount = 5U;
 constexpr std::size_t kOverflowEmitCount = tether::core::kMaxStoredDiagnostics + kOverflowSpareCount;
 constexpr std::uint32_t kUnknownIdValue = 999999U;
@@ -74,6 +76,13 @@ constexpr tether::core::DiagId kAllDiagnosticIds[] = {
 auto range_at(std::uint32_t offset) -> tether::core::SourceRange {
     return tether::core::SourceRange{tether::core::Position{1U, 1U, offset}, tether::core::Position{1U, 1U, offset + 1U}};
 }
+// CEP:WHAT: builds a canonical error record for DiagId::name_undefined at a given byte offset.
+// CEP:WHY: sink cases need records differing only in offset so ordering tests isolate sorting.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the aggregate initializer cannot fail.
+// CEP:ASSUMES: Stage::name and Severity::error are valid members for this diagnostic id.
+// CEP:COST: constant time.
+// CEP:EVIDENCE: helper of the sink cases in tests/unit/core/diag_test.cpp.
 auto error_at(std::uint32_t offset) -> tether::core::Diagnostic {
     return tether::core::Diagnostic{tether::core::DiagId::name_undefined, tether::core::Stage::name,
         tether::core::Severity::error, range_at(offset)};
@@ -110,7 +119,7 @@ auto check_sink_counts_severities() -> void {
     assert(sink.error_count() == kTwoRecords);
     assert(sink.warning_count() == 1U);
     assert(sink.note_count() == 1U);
-    assert(sink.total_count() == 4U);
+    assert(sink.total_count() == kFourRecords);
 }
 
 // CEP:WHAT: proves the sink stores records sorted by byte offset regardless of emission order.
@@ -129,7 +138,7 @@ auto check_sink_sorts_by_offset() -> void {
     assert(stored.size() == kThreeRecords);
     assert(stored[0].range.begin.offset == kOffsetTen);
     assert(stored[1].range.begin.offset == kOffsetTwenty);
-    assert(stored[2].range.begin.offset == kOffsetThirty);
+    assert(stored[kThirdRecordIndex].range.begin.offset == kOffsetThirty);
 }
 
 // CEP:WHAT: proves emission beyond the retention cap still counts every record while storing only the cap.
@@ -305,6 +314,13 @@ constexpr CheckCase kCheckCases[] = {
 
 }
 
+// CEP:WHAT: runs every diag case in table order and prints one pass line per case plus the total.
+// CEP:WHY: the evidence contract is the printed pass count in deterministic table order.
+// CEP:STATUS: complete
+// CEP:FAILURE: a failed assertion inside a case aborts the program before the summary line prints.
+// CEP:ASSUMES: kCheckCases lists every case function of this program exactly once.
+// CEP:COST: one printf per case.
+// CEP:EVIDENCE: the "passed 13 diag cases" summary line of this binary.
 auto main() -> int {
     for (const CheckCase& entry : kCheckCases) {
         entry.run();

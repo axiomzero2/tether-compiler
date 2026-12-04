@@ -32,6 +32,9 @@ namespace tether::driver {
 
 namespace {
 
+// Length of the accepted "-O<level>" optimization flag form.
+constexpr std::size_t k_opt_flag_length = 3U;
+
 // CEP:WHAT: Bridges interned identifier ids to text through the parser-owned interner.
 // CEP:WHY: TIR construction and emission need stable symbol names; the interner is the single text authority.
 // CEP:STATUS: complete
@@ -172,6 +175,7 @@ auto run_pipeline(std::string_view source, const Options& options,
 // CEP:ASSUMES: argument count and values come from the process command line.
 // CEP:COST: O(arguments).
 // CEP:EVIDENCE: conformance usage cases.
+// CEP:ID: DRIVER-101
 [[nodiscard]] auto Invocation::parse(std::span<const char* const> arguments) noexcept
     -> std::expected<Options, ExitCode> {
     Options options{};
@@ -224,7 +228,7 @@ auto run_pipeline(std::string_view source, const Options& options,
             options.verify_ir = false;
             continue;
         }
-        if (argument.size() == 3U && argument[0U] == '-' && argument[1U] == 'O') {
+        if (argument.size() == k_opt_flag_length && argument[0U] == '-' && argument[1U] == 'O') {
             const char level = argument[2U];
             if (level == '0') {
                 options.optimization = codegen::OptimizationLevel::o0;
@@ -267,6 +271,7 @@ auto run_pipeline(std::string_view source, const Options& options,
 // CEP:ASSUMES: the input path names a regular file.
 // CEP:COST: O(file size) plus pipeline cost.
 // CEP:EVIDENCE: conformance file cases.
+// CEP:ID: DRIVER-102
 [[nodiscard]] auto Invocation::run(const Options& options) noexcept -> ExitCode {
     std::FILE* input = std::fopen(options.input_path.c_str(), "rb");
     if (input == nullptr) {
@@ -296,6 +301,14 @@ auto run_pipeline(std::string_view source, const Options& options,
     return code;
 }
 
+// CEP:WHAT: Reads the input file and runs the pipeline with the caller-supplied diagnostic sink.
+// CEP:WHY: programmatic callers own diagnostic routing; only the CLI entry prints to stderr.
+// CEP:STATUS: complete
+// CEP:FAILURE: io_error on unreadable input; capacity when the file exceeds k_max_source_bytes.
+// CEP:ASSUMES: the input path names a regular file; the caller's sink outlives the call.
+// CEP:COST: O(file size) plus pipeline cost.
+// CEP:EVIDENCE: the conformance file cases pin the shared pipeline and exit codes.
+// CEP:ID: DRIVER-103
 [[nodiscard]] auto Invocation::run(const Options& options, core::DiagSink& diagnostics) noexcept -> ExitCode {
     std::FILE* input = std::fopen(options.input_path.c_str(), "rb");
     if (input == nullptr) {
@@ -332,6 +345,13 @@ auto run_pipeline(std::string_view source, const Options& options,
     return run_pipeline(source, options, diagnostics);
 }
 
+// CEP:WHAT: In-memory entry that owns a sink and prints diagnostics like the file path does.
+// CEP:WHY: gives the CLI-shaped diagnostic printing to sources that never touch the filesystem.
+// CEP:STATUS: complete
+// CEP:FAILURE: stage failures return diagnostics after printing the sorted sink records.
+// CEP:ASSUMES: the source view outlives the call.
+// CEP:COST: pipeline cost plus one diagnostic print pass.
+// CEP:EVIDENCE: the conformance in-memory cases pin the shared pipeline and exit codes.
 [[nodiscard]] auto Invocation::run_source(std::string_view source, const Options& options) noexcept -> ExitCode {
     core::CountingSink sink{};
     const ExitCode code = run_pipeline(source, options, sink);

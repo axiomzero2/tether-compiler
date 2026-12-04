@@ -19,6 +19,12 @@
 namespace cep_lint {
 namespace {
 
+// Mechanism constants of the lexical scanner: token and marker widths in
+// bytes, and the signature join window in lines.
+constexpr std::size_t k_scope_token_len = 2U, k_operator_word_len = 8U;
+constexpr std::size_t k_comment_marker_len = 2U, k_escape_seq_len = 2U;
+constexpr std::size_t k_dot_slash_len = 2U, k_sig_join_lines = 4U;
+
 // CEP:WHAT: Reports whether a character is a regex metacharacter.
 // CEP:WHY: regex_quote must escape exactly the set std::regex treats specially.
 // CEP:STATUS: complete
@@ -143,8 +149,9 @@ bool extract_function_name(const std::string& code, FunctionDef& out_def) {
     out_def.is_destructor = !out_def.name.empty() && out_def.name[0] == '~';
     // A constructor spells Class::Class; both sides of the scope resolution
     // carry the same identifier and naming rules exempt it.
-    if (at >= 2U && code.compare(at - 2U, 2U, "::") == 0U) {
-        std::size_t class_end = at - 2U;
+    if (at >= k_scope_token_len
+        && code.compare(at - k_scope_token_len, k_scope_token_len, "::") == 0U) {
+        std::size_t class_end = at - k_scope_token_len;
         std::size_t class_start = class_end;
         while (class_start > 0U && is_ident_char(code[class_start - 1U])) {
             class_start -= 1U;
@@ -155,7 +162,8 @@ bool extract_function_name(const std::string& code, FunctionDef& out_def) {
         }
     }
     out_def.is_operator = code.find("operator", at) != std::string::npos
-        && at >= 8U && code.compare(at - 8U, 8U, "operator") == 0U;
+        && at >= k_operator_word_len
+        && code.compare(at - k_operator_word_len, k_operator_word_len, "operator") == 0U;
     return !out_def.name.empty() && !out_def.is_operator;
 }
 
@@ -448,9 +456,9 @@ void scan_source(const std::string& display_path, const std::string& content,
             continue;
         }
         if (in_block_comment) {
-            if (content.compare(at, 2U, "*/") == 0U) {
+            if (content.compare(at, k_comment_marker_len, "*/") == 0U) {
                 current.comment += "*/";
-                at += 2U;
+                at += k_comment_marker_len;
                 in_block_comment = false;
             } else {
                 current.comment.push_back(c);
@@ -458,7 +466,7 @@ void scan_source(const std::string& display_path, const std::string& content,
             }
             continue;
         }
-        if (c == '/' && content.compare(at, 2U, "//") == 0U) {
+        if (c == '/' && content.compare(at, k_comment_marker_len, "//") == 0U) {
             std::size_t line_end = content.find('\n', at);
             if (line_end == std::string::npos) {
                 line_end = size;
@@ -467,10 +475,10 @@ void scan_source(const std::string& display_path, const std::string& content,
             at = line_end;
             continue;
         }
-        if (c == '/' && content.compare(at, 2U, "/*") == 0U) {
+        if (c == '/' && content.compare(at, k_comment_marker_len, "/*") == 0U) {
             in_block_comment = true;
             current.comment = "/*";
-            at += 2U;
+            at += k_comment_marker_len;
             continue;
         }
         if (c == '"' || c == '\'') {
@@ -481,8 +489,8 @@ void scan_source(const std::string& display_path, const std::string& content,
             while (at < size) {
                 const char lc = content[at];
                 if (lc == '\\' && at + 1U < size) {
-                    literal += content.substr(at, 2U);
-                    at += 2U;
+                    literal += content.substr(at, k_escape_seq_len);
+                    at += k_escape_seq_len;
                     continue;
                 }
                 if (lc == quote) {
@@ -588,7 +596,8 @@ void scan_source(const std::string& display_path, const std::string& content,
         if (ends_with_brace && !inside_function && depth <= 1) {
             std::string candidate = code;
             std::size_t candidate_first = index;
-            for (std::size_t back = 0U; back < 4U && index >= back + 1U; ++back) {
+            for (std::size_t back = 0U; back < k_sig_join_lines && index >= back + 1U;
+                 ++back) {
                 const std::string& prev = lines[index - back - 1U].code;
                 if (prev.empty()) {
                     break;
@@ -755,8 +764,8 @@ bool collect_files(const std::vector<std::string>& args,
     }
     std::vector<std::string> unique_files;
     for (std::string file : collected) {
-        while (file.compare(0U, 2U, "./") == 0U) {
-            file.erase(0U, 2U);
+        while (file.compare(0U, k_dot_slash_len, "./") == 0U) {
+            file.erase(0U, k_dot_slash_len);
         }
         if (unique_files.empty() || unique_files.back() != file) {
             unique_files.push_back(file);

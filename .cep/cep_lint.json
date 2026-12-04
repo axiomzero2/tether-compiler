@@ -5,7 +5,10 @@
     "doc_path": "standards.md",
     "chapter": "50"
   },
-  "fail_on": [0, 1],
+  "fail_on": [
+    0,
+    1
+  ],
   "exit_codes": {
     "clean": 0,
     "findings": 1,
@@ -24,7 +27,12 @@
   ],
   "determinism": {
     "sort_traversal": true,
-    "sort_findings_by": ["file", "line", "rule", "message"],
+    "sort_findings_by": [
+      "file",
+      "line",
+      "rule",
+      "message"
+    ],
     "locale_independent": true
   },
   "messages": {
@@ -60,15 +68,45 @@
       "mode": "file_header",
       "severity": 1,
       "max_start_line": 3,
-      "required_fields": ["CEP:FILE", "CEP:WHAT", "CEP:WHY", "CEP:CLASS", "CEP:STATUS", "CEP:FAILURE", "CEP:ASSUMES", "CEP:COST", "CEP:EVIDENCE"],
+      "required_fields": [
+        "CEP:FILE",
+        "CEP:WHAT",
+        "CEP:WHY",
+        "CEP:CLASS",
+        "CEP:STATUS",
+        "CEP:FAILURE",
+        "CEP:ASSUMES",
+        "CEP:COST",
+        "CEP:EVIDENCE"
+      ],
       "class_field": "CEP:CLASS",
-      "allowed_classes": ["CEP-0", "CEP-1", "CEP-2", "CC", "FFI", "HPC-0", "HPC-1", "HPC-2", "RCS-0", "RCS-1", "RCS-2"]
+      "allowed_classes": [
+        "CEP-0",
+        "CEP-1",
+        "CEP-2",
+        "CC",
+        "FFI",
+        "HPC-0",
+        "HPC-1",
+        "HPC-2",
+        "RCS-0",
+        "RCS-1",
+        "RCS-2"
+      ]
     },
     "CEP-LINT-FUNC-BLOCK": {
       "check": "function_policy",
       "mode": "block",
       "severity": 1,
-      "required_fields": ["CEP:WHAT", "CEP:WHY", "CEP:STATUS", "CEP:FAILURE", "CEP:ASSUMES", "CEP:COST", "CEP:EVIDENCE"],
+      "required_fields": [
+        "CEP:WHAT",
+        "CEP:WHY",
+        "CEP:STATUS",
+        "CEP:FAILURE",
+        "CEP:ASSUMES",
+        "CEP:COST",
+        "CEP:EVIDENCE"
+      ],
       "min_body_statements": 2,
       "gap_pattern": "^[^[:alnum:]_]+$",
       "require_block_for_lambdas": false
@@ -78,7 +116,12 @@
       "mode": "status_value",
       "severity": 2,
       "status_field": "CEP:STATUS",
-      "allowed_values": ["complete", "partial", "stub", "placeholder"]
+      "allowed_values": [
+        "complete",
+        "partial",
+        "stub",
+        "placeholder"
+      ]
     },
     "CEP-LINT-TODO-OWNER": {
       "check": "comment_regex",
@@ -93,8 +136,15 @@
       "mode": "stub_requirements",
       "severity": 1,
       "status_field": "CEP:STATUS",
-      "statuses": ["stub", "partial", "placeholder"],
-      "required_fields": ["CEP:OWNER", "CEP:TICKET"]
+      "statuses": [
+        "stub",
+        "partial",
+        "placeholder"
+      ],
+      "required_fields": [
+        "CEP:OWNER",
+        "CEP:TICKET"
+      ]
     },
     "CEP-LINT-PLACEHOLDER-COMMENT": {
       "check": "comment_regex",
@@ -113,8 +163,17 @@
     "CEP-LINT-MAGIC-NUMBER": {
       "check": "numeric_literal_policy",
       "severity": 2,
-      "allowed_values": [0, 1],
-      "exempt_contexts": ["constexpr", "const", "enum", "static_assert", "preprocessor"]
+      "allowed_values": [
+        0,
+        1
+      ],
+      "exempt_contexts": [
+        "constexpr",
+        "const",
+        "enum",
+        "static_assert",
+        "preprocessor"
+      ]
     },
     "CEP-LINT-MACRO-PREFIX": {
       "check": "macro_prefix_policy",
@@ -125,27 +184,71 @@
     "CEP-LINT-HOT-BANNED": {
       "check": "banned_token_policy",
       "severity": 0,
-      "applies_to_classes": ["CEP-0", "HPC-0", "RCS-0"],
+      "applies_to_classes": [
+        "CEP-0",
+        "HPC-0",
+        "RCS-0"
+      ],
       "class_field": "CEP:CLASS",
       "tokens": [
-        "new", "delete", "throw", "try", "catch", "dynamic_cast", "typeid",
-        "virtual", "co_await", "co_yield", "co_return",
-        "std::function", "std::any", "std::shared_ptr", "std::weak_ptr",
-        "std::bind", "std::regex", "std::format", "std::print", "std::println",
-        "std::cout", "std::cerr", "std::cin", "std::endl", "std::filesystem",
-        "std::thread", "std::async", "std::mutex", "std::lock_guard",
-        "std::unique_lock", "std::shared_lock", "std::condition_variable",
-        "std::atomic", "std::sort", "std::stable_sort",
-        "fopen", "malloc", "calloc", "realloc", "free",
-        "std::vector", "std::string", "std::list", "std::map", "std::set",
-        "std::unordered_map", "std::unordered_set"
+        "new",
+        "delete",
+        "throw",
+        "try",
+        "catch",
+        "dynamic_cast",
+        "typeid",
+        "virtual",
+        "co_await",
+        "co_yield",
+        "co_return",
+        "std::function",
+        "std::any",
+        "std::shared_ptr",
+        "std::weak_ptr",
+        "std::bind",
+        "std::regex",
+        "std::format",
+        "std::print",
+        "std::println",
+        "std::cout",
+        "std::cerr",
+        "std::cin",
+        "std::endl",
+        "std::filesystem",
+        "std::thread",
+        "std::async",
+        "std::mutex",
+        "std::lock_guard",
+        "std::unique_lock",
+        "std::shared_lock",
+        "std::condition_variable",
+        "std::atomic",
+        "std::sort",
+        "std::stable_sort",
+        "fopen",
+        "malloc",
+        "calloc",
+        "realloc",
+        "free",
+        "std::vector",
+        "std::string",
+        "std::list",
+        "std::map",
+        "std::set",
+        "std::unordered_map",
+        "std::unordered_set"
       ]
     },
     "CEP-LINT-STUB-BODY": {
       "check": "function_policy",
       "mode": "stub_body",
       "severity": 1,
-      "suppress_statuses": ["stub", "partial", "placeholder"],
+      "suppress_statuses": [
+        "stub",
+        "partial",
+        "placeholder"
+      ],
       "suppress_status_field": "CEP:STATUS"
     },
     "CEP-LINT-EMPTY-CATCH": {
@@ -168,6 +271,7 @@
       "check": "flat_code_regex",
       "severity": 2,
       "pattern": "\\b(struct|class|enum\\s+class|enum\\s+struct|using)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "skip_pattern": "^\\s*using\\s+namespace\\b|\\busing\\s+[A-Za-z_][A-Za-z0-9_]*\\s*::|\\bstruct\\s+[A-Za-z_][A-Za-z0-9_]*\\b\\s*[*&]?\\s*[A-Za-z_]",
       "line_group": 2,
       "name_pattern": "^[A-Z][A-Za-z0-9]*$"
     },
@@ -195,12 +299,25 @@
       "check": "file_topology_policy",
       "severity": 1,
       "line_limits": {
-        "CEP-0": 400, "HPC-0": 400, "RCS-0": 400,
-        "CEP-1": 800, "HPC-1": 800, "RCS-1": 800, "CC": 800, "FFI": 800,
-        "CEP-2": 1200, "HPC-2": 1200, "RCS-2": 1200
+        "CEP-0": 400,
+        "HPC-0": 400,
+        "RCS-0": 400,
+        "CEP-1": 800,
+        "HPC-1": 800,
+        "RCS-1": 800,
+        "CC": 800,
+        "FFI": 800,
+        "CEP-2": 1200,
+        "HPC-2": 1200,
+        "RCS-2": 1200
       },
       "default_limit": 800,
-      "junk_names": ["util", "helper", "misc", "common"]
+      "junk_names": [
+        "util",
+        "helper",
+        "misc",
+        "common"
+      ]
     },
     "CEP-LINT-DOC-ID": {
       "check": "function_policy",

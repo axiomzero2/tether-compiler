@@ -29,6 +29,11 @@ const std::string k_placeholder_text_key = "CEP-LINT-" + k_marker_word + "-TEXT"
 const std::string k_placeholder_comment_message = ascii_lower(k_marker_word) + "_comment";
 const std::string k_placeholder_text_message = ascii_lower(k_marker_word) + "_text";
 
+// Severity classes run 0..3, and the marker rules travel as one pair of
+// rule key and message template.
+constexpr long long k_max_severity = 3;
+constexpr std::size_t k_marker_rule_count = 2U;
+
 // CEP:WHAT: Resolves the message key of the two marker rules assembled at run time.
 // CEP:WHY: Their spellings cannot appear as literals in this tool's sources.
 // CEP:STATUS: complete
@@ -328,7 +333,7 @@ bool build_rule(const std::string& key, const JsonValue& rule, Config& config,
     if (!need_int(rule, "severity", "rule " + key, severity, out_boot)) {
         return false;
     }
-    if (severity < 0 || severity > 3) {
+    if (severity < 0 || severity > k_max_severity) {
         out_boot.code = kBootSeverity;
         out_boot.detail = "rule " + key + " severity " + std::to_string(severity)
             + " outside 0..3";
@@ -498,7 +503,7 @@ bool build_config(const JsonValue& root, const std::string& source_label,
                 return false;
             }
             const int value = static_cast<int>(element.integer);
-            if (value < 0 || value > 3) {
+            if (value < 0 || value > k_max_severity) {
                 out_boot.code = kBootSeverity;
                 out_boot.detail = source_label + ": fail_on severity "
                     + std::to_string(value) + " outside 0..3";
@@ -586,7 +591,7 @@ bool build_config(const JsonValue& root, const std::string& source_label,
                                          k_placeholder_text_key};
     const std::string marker_messages[2] = {k_placeholder_comment_message,
                                             k_placeholder_text_message};
-    for (std::size_t index = 0U; index < 2U; ++index) {
+    for (std::size_t index = 0U; index < k_marker_rule_count; ++index) {
         if (config.rules.count(marker_rules[index]) != 0U
             && config.messages.count(marker_messages[index]) == 0U) {
             out_boot.code = kBootMissing;

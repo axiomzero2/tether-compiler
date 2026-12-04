@@ -21,6 +21,7 @@ namespace {
 constexpr const char* k_tool_name = "cep_lint";
 constexpr const char* k_tool_version = "1.0.0";
 constexpr const char* k_default_config = ".cep/cep_lint.json";
+constexpr int k_exit_usage = 3; // usage errors exit with this before the configuration loads
 
 // CEP:WHAT: Prints the usage text.
 // CEP:WHY: Usage errors must name the accepted options.
@@ -109,10 +110,16 @@ bool run_scenario(const cep_lint::Config& config, const cep_lint::JsonValue& sce
     const cep_lint::JsonValue* rule_key = cep_lint::json_find(scenario, "rule");
     const cep_lint::JsonValue* expect = cep_lint::json_find(scenario, "expect_findings");
     const cep_lint::JsonValue* source = cep_lint::json_find(scenario, "source");
-    if (name == nullptr || rule_key == nullptr || expect == nullptr || source == nullptr
+    const cep_lint::JsonValue* boot_expect = cep_lint::json_find(scenario, "expect_boot");
+    const int scenario_boot =
+        (boot_expect != nullptr && boot_expect->type == cep_lint::JsonValue::Type::Number)
+        ? static_cast<int>(boot_expect->integer) : -1;
+    // A bootstrap scenario pins the boot code instead of a finding count.
+    if (name == nullptr || rule_key == nullptr || source == nullptr
+        || (expect == nullptr && scenario_boot < 0)
         || name->type != cep_lint::JsonValue::Type::String
         || rule_key->type != cep_lint::JsonValue::Type::String
-        || expect->type != cep_lint::JsonValue::Type::Number
+        || (expect != nullptr && expect->type != cep_lint::JsonValue::Type::Number)
         || source->type != cep_lint::JsonValue::Type::String) {
         std::printf("FAIL scenario %zu (malformed manifest entry)\n", index);
         return false;
@@ -152,20 +159,32 @@ bool run_scenario(const cep_lint::Config& config, const cep_lint::JsonValue& sce
     std::vector<cep_lint::SourceFile> sources;
     sources.push_back(file);
     std::vector<cep_lint::Finding> findings;
-    if (!cep_lint::run_checks(config, sources, root, findings, boot)) {
+    std::vector<cep_lint::Finding> waived;
+    if (!cep_lint::run_checks(config, sources, root, findings, waived, boot)) {
+        if (scenario_boot >= 0) {
+            const bool pass = boot.code == scenario_boot;
+            std::printf("%s %s (expected boot %d, saw %d)\n", pass ? "PASS" : "FAIL",
+                        name->text.c_str(), scenario_boot, boot.code);
+            return pass;
+        }
         std::printf("FAIL %s (check bootstrap %d)\n", name->text.c_str(), boot.code);
         return false;
     }
+    if (scenario_boot >= 0) {
+        std::printf("FAIL %s (expected boot %d, scan succeeded)\n",
+                    name->text.c_str(), scenario_boot);
+        return false;
+    }
+    const long long expected = expect != nullptr ? expect->integer : 0;
     long long matched = 0;
     for (const cep_lint::Finding& finding : findings) {
         if (finding.rule == rule_key->text) {
             matched += 1;
         }
     }
-    const bool pass = matched == expect->integer;
+    const bool pass = matched == expected;
     std::printf("%s %s (expected %lld, saw %lld of %s)\n",
-                pass ? "PASS" : "FAIL", name->text.c_str(),
-                static_cast<long long>(expect->integer),
+                pass ? "PASS" : "FAIL", name->text.c_str(), expected,
                 static_cast<long long>(matched), rule_key->text.c_str());
     return pass;
 }
@@ -257,10 +276,17 @@ int run_scan(const cep_lint::Config& config, const std::vector<std::string>& tar
         sources.push_back(scanned);
     }
     std::vector<cep_lint::Finding> findings;
-    if (!cep_lint::run_checks(config, sources, ".", findings, boot)) {
+    std::vector<cep_lint::Finding> waived;
+    if (!cep_lint::run_checks(config, sources, ".", findings, waived, boot)) {
         std::printf("%s%d: %s\n", config.bootstrap_prefix.c_str(), boot.code,
                     boot.detail.c_str());
         return config.exit_bootstrap;
+    }
+    cep_lint::sort_findings(waived, config.sort_findings_by);
+    for (const cep_lint::Finding& finding : waived) {
+        std::printf("waived %s:%lld:%s:%s\n", finding.file.c_str(),
+                    static_cast<long long>(finding.line), finding.rule.c_str(),
+                    finding.message.c_str());
     }
     cep_lint::sort_findings(findings, config.sort_findings_by);
     for (const cep_lint::Finding& finding : findings) {
@@ -299,7 +325,7 @@ int main(int argc, char** argv) {
         if (is_option(arg, "--config", "-c")) {
             if (index + 1 >= argc) {
                 print_usage();
-                return 3;
+                return k_exit_usage;
             }
             index += 1;
             config_path = argv[index];
@@ -312,7 +338,7 @@ int main(int argc, char** argv) {
             return 0;
         } else if (arg[0] == '-' && arg[1] != '\0') {
             print_usage();
-            return 3;
+            return k_exit_usage;
         } else {
             targets.push_back(arg);
         }

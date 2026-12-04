@@ -95,9 +95,13 @@ add_library(tether_lib STATIC
     cold/sema/borrow_walk.cpp
     cold/sema/borrow_walk_expr.cpp
     cold/ir/tir_build.cpp
+    cold/ir/tir_build_decl.cpp
     cold/ir/tir_build_expr.cpp
+    cold/ir/tir_build_value.cpp
     cold/ir/tir_build_control.cpp
+    cold/ir/tir_build_flow.cpp
     cold/codegen/llvm_emit.cpp
+    cold/codegen/llvm_emit_module.cpp
     cold/driver/driver.cpp)
 
 target_precompile_headers(tether_lib PRIVATE <cstdint> <cstddef>)
@@ -116,7 +120,8 @@ add_executable(cep_lint
     tools/cep_lint/src/config.cpp
     tools/cep_lint/src/json.cpp
     tools/cep_lint/src/checks.cpp
-    tools/cep_lint/src/scan.cpp)
+    tools/cep_lint/src/scan.cpp
+    tools/cep_lint/src/waivers.cpp)
 target_compile_options(cep_lint PRIVATE -fno-rtti)
 
 # ---------------------------------------------------------------------------
@@ -142,6 +147,19 @@ foreach(UNIT_TEST IN ITEMS
     target_compile_options(unit_${test_name} PRIVATE -UNDEBUG)
     target_link_libraries(unit_${test_name} PRIVATE tether_lib)
     add_test(NAME unit/${test_name} COMMAND unit_${test_name})
+endforeach()
+
+# The four case-table suites share their case functions with a second
+# translation unit; the driver keeps main and the table, the cases file keeps
+# the per-case definitions declared in the matching *_cases.hpp header.
+foreach(SPLIT_TEST IN ITEMS
+        tests/unit/lexer/lexer_cases.cpp
+        tests/unit/parser/parser_cases.cpp
+        tests/unit/sema/borrow_cases.cpp
+        tests/unit/ir/tir_cases.cpp)
+    get_filename_component(test_name "${SPLIT_TEST}" NAME_WE)
+    string(REPLACE "_cases" "_test" test_name "${test_name}")
+    target_sources(unit_${test_name} PRIVATE "${SPLIT_TEST}")
 endforeach()
 
 set_target_properties(unit_codegen_test PROPERTIES LINK_LIBRARIES "tether_lib;${TETHER_LLVM_LIBS}")

@@ -95,6 +95,10 @@ struct GenericParam : Node {
 struct ContractClause : Node {
     std::uint32_t kind_id = 0;
     std::uint32_t text_id = 0;
+    // The payload expression tree as parsed by the shared parser grammar; the
+    // preserved text_id stays the source of record, the tree is the single
+    // semantic reading the type checker and the verification engine share.
+    Expr* payload = nullptr;
 };
 
 struct Pattern : Node {

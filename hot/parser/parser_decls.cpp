@@ -59,6 +59,7 @@ constexpr SeedEntry k_seed_entries[] = {
     {builtin::kTypeIsize, "isize"}, {builtin::kTypeF32, "f32"}, {builtin::kTypeF64, "f64"},
     {builtin::kTypeBool, "bool"}, {builtin::kTypeChar, "char"}, {builtin::kTypeRawPtr, "raw_ptr"},
     {builtin::kTypeSelf, "Self"}, {builtin::kValueSelf, "self"},
+    {builtin::kValueResult, "result"},
     {builtin::kFnDrop, "drop"}, {builtin::kFnCopy, "copy"}, {builtin::kFnMove, "move"},
     {builtin::kFnBorrow, "borrow"}, {builtin::kFnBorrowMut, "borrow_mut"},
     {builtin::kFnEndBorrow, "end_borrow"}, {builtin::kFnReborrow, "reborrow"},

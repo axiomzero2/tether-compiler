@@ -358,7 +358,7 @@ auto Parser::parse_contract_clauses(std::uint32_t& count) noexcept -> ContractCl
             }
         } else {
             const std::uint32_t begin = current_.range.begin.offset;
-            static_cast<void>(parse_expression(k_prec_lowest, false));
+            clause->payload = parse_expression(k_prec_lowest, false);
             const std::uint32_t end = current_.range.begin.offset;
             if (end > begin && end <= source_.size()) {
                 clause->text_id = interner_.intern(source_.substr(begin, end - begin), *arena_);

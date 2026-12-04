@@ -11,6 +11,7 @@
 #include "tether/driver/driver.hpp"
 
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <new>
 #include <string>
@@ -27,6 +28,7 @@
 #include "tether/parser/parser.hpp"
 #include "tether/sema/borrow.hpp"
 #include "tether/sema/typecheck.hpp"
+#include "tether/verify/verify.hpp"
 
 namespace tether::driver {
 
@@ -34,6 +36,12 @@ namespace {
 
 // Length of the accepted "-O<level>" optimization flag form.
 constexpr std::size_t k_opt_flag_length = 3U;
+
+// Length of the "--obligations=" option prefix; matches the usage spelling.
+constexpr std::size_t k_obligations_prefix_len = 14U;
+
+// Length of the "--obligation-verdicts=" option prefix; matches the spelling.
+constexpr std::size_t k_verdicts_prefix_len = 22U;
 
 // CEP:WHAT: Bridges interned identifier ids to text through the parser-owned interner.
 // CEP:WHY: TIR construction and emission need stable symbol names; the interner is the single text authority.
@@ -122,6 +130,41 @@ auto run_pipeline(std::string_view source, const Options& options,
         return ExitCode::success;
     }
 
+    // The verification engine (TTH-006): profiles B and C generate the
+    // obligations of the checked program; profile C additionally gates on
+    // discharged verdicts and authorized assumptions (TTH-RULE-004).
+    if (options.profile != verify::Profile::standard
+        || options.emit_mode == codegen::EmitMode::obligations) {
+        verify::Engine engine(arena, diagnostics);
+        engine.set_name_text_resolver(&parser.interner(), interner_text_resolver);
+        const verify::VerificationManifest manifest = engine.generate(checker.result());
+        if (diagnostics.error_count() != 0U) {
+            return ExitCode::diagnostics;
+        }
+        const std::string obligations_dir = options.obligations_dir.empty()
+            ? options.input_path + ".obligations" : options.obligations_dir;
+        if (!verify::Engine::write_manifest(manifest, obligations_dir)) {
+            return ExitCode::io_error;
+        }
+        if (options.profile == verify::Profile::verified) {
+            const std::map<std::string, std::string> verdicts =
+                verify::Engine::load_verdicts(options.verdicts_path);
+            const std::vector<std::string> authorized =
+                verify::Engine::load_authorized_assumptions(options.verdicts_path);
+            if (!engine.gate_profile_c(manifest, verdicts, authorized)) {
+                return ExitCode::diagnostics;
+            }
+        }
+        if (options.stop_after == Stage::verify) {
+            std::printf("stage verify ok\n");
+            return ExitCode::success;
+        }
+        if (options.emit_mode == codegen::EmitMode::obligations) {
+            std::printf("obligations written\n");
+            return ExitCode::success;
+        }
+    }
+
     ir::TirBuilder tir_builder(arena, diagnostics);
     tir_builder.set_name_text_resolver(&parser.interner(), interner_text_resolver);
     const bool lowered = tir_builder.build(checker.result());
@@ -200,9 +243,32 @@ auto run_pipeline(std::string_view source, const Options& options,
                 options.emit_mode = codegen::EmitMode::llvm_ir_text;
             } else if (mode == "obj") {
                 options.emit_mode = codegen::EmitMode::object_file;
+            } else if (mode == "obligations") {
+                options.emit_mode = codegen::EmitMode::obligations;
             } else {
                 return std::unexpected(ExitCode::usage);
             }
+            continue;
+        }
+        if (argument.rfind("--profile=", 0U) == 0U) {
+            const std::string_view profile = argument.substr(10U);
+            if (profile == "A") {
+                options.profile = verify::Profile::standard;
+            } else if (profile == "B") {
+                options.profile = verify::Profile::verification;
+            } else if (profile == "C") {
+                options.profile = verify::Profile::verified;
+            } else {
+                return std::unexpected(ExitCode::usage);
+            }
+            continue;
+        }
+        if (argument.rfind("--obligations=", 0U) == 0U) {
+            options.obligations_dir = std::string(argument.substr(k_obligations_prefix_len));
+            continue;
+        }
+        if (argument.rfind("--obligation-verdicts=", 0U) == 0U) {
+            options.verdicts_path = std::string(argument.substr(k_verdicts_prefix_len));
             continue;
         }
         if (argument.rfind("--stop-after=", 0U) == 0U) {
@@ -215,6 +281,8 @@ auto run_pipeline(std::string_view source, const Options& options,
                 options.stop_after = Stage::typecheck;
             } else if (stage == "borrowcheck") {
                 options.stop_after = Stage::borrowcheck;
+            } else if (stage == "verify") {
+                options.stop_after = Stage::verify;
             } else if (stage == "tir") {
                 options.stop_after = Stage::tir;
             } else if (stage == "codegen") {

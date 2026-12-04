@@ -230,6 +230,47 @@ auto lookup_binding(TypeCheckState& state, std::uint32_t name_id) noexcept -> co
     return nullptr;
 }
 
+// CEP:WHAT: Typechecks the payload expressions of one function's contract clauses (TTH-006 section 4.3).
+// CEP:WHY: Contracts must carry one defined meaning whether or not proof is enabled: the shared expression checker gives requires, ensures, and decreases payloads the single reading the verification engine later encodes.
+// CEP:STATUS: complete
+// CEP:FAILURE: a payload that fails expression checking inherits those diagnostics; a payload whose type is not bool emits verify_contract_not_bool.
+// CEP:ASSUMES: parameter bindings are already registered in the current scope; the return type is canonical; an ensures payload binds the seeded result name only when no parameter shadows it.
+// CEP:COST: O(payload expressions).
+// CEP:EVIDENCE: the contract payload cases of the sema and verification unit tests.
+// CEP:ID: SEMA-114
+auto check_contract_payloads(TypeCheckState& state, const ast::FnDecl& decl,
+                             Type* return_type) noexcept -> void {
+    if (decl.contract_count == 0U || decl.contracts == nullptr) {
+        return;
+    }
+    const Type* bool_type = primitive_scalar(state, TypeKind::bool_);
+    for (std::uint32_t index = 0U; index < decl.contract_count; index += 1U) {
+        const ast::ContractClause* clause = decl.contracts[index];
+        if (clause == nullptr || clause->payload == nullptr) {
+            continue;
+        }
+        const bool is_ensures = clause->kind_id == builtin::kContractEnsures;
+        const bool result_bound = is_ensures && return_type != nullptr
+            && lookup_binding(state, builtin::kValueResult) == nullptr;
+        if (result_bound) {
+            push_scope(state);
+            static_cast<void>(register_binding(state, builtin::kValueResult, return_type,
+                                               false, clause->range));
+        }
+        const bool is_measure = clause->kind_id == builtin::kContractDecreases;
+        const Type* payload_type = check_expression(state, *clause->payload,
+                                                    is_measure ? nullptr : bool_type);
+        if (result_bound) {
+            pop_scope(state);
+        }
+        if (payload_type == nullptr
+            || (is_measure ? payload_type->kind == TypeKind::bool_
+                           : payload_type->kind != TypeKind::bool_)) {
+            emit_diag(state, core::DiagId::verify_contract_not_bool, clause->payload->range);
+        }
+    }
+}
+
 // CEP:WHAT: Checks a function body against its registered signature.
 // CEP:WHY: Phase two runs only after every signature is registered, so calls resolve completely.
 // CEP:STATUS: complete
@@ -269,6 +310,7 @@ auto check_function_body(TypeCheckState& state, const FunctionInfo& info) noexce
         }
         static_cast<void>(register_binding(state, param->name_id, param_type, param->is_mut, param->range));
     }
+    check_contract_payloads(state, *decl, info.return_type);
     check_block(state, *decl->body, info.return_type);
     pop_scope(state);
     state.generic_params = saved;

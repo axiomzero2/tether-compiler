@@ -1,0 +1,14 @@
+// CEP:FILE: verification/fixtures/divide.tth
+// CEP:WHAT: Verification-harness fixture mirroring the design.md divide example in the implemented 0.1 grammar: one contracted function whose ensures payload pins the checked-division result.
+// CEP:WHY: The language-level contract section of the harness discharges the obligations that build/tetherc --emit=obligations --profile=B generates from this file (TTH-006, CEP-SMT-01).
+// CEP:CLASS: CC
+// CEP:STATUS: complete
+// CEP:FAILURE: none; division traps on a zero divisor, which the requires clause excludes from the encoded domain (TTH-RULE-004: the assumption is authorized in the emitted manifest).
+// CEP:ASSUMES: denominator is nonzero on every encoded path (requires clause).
+// CEP:COST: one function, one return path.
+// CEP:EVIDENCE: verification/reports/language_contracts.md.
+
+fn divide(numerator: i64, denominator: i64) -> i64 effects {} requires denominator != 0_i64; ensures result == numerator / denominator; {
+    let q: i64 = numerator / denominator;
+    return q;
+}

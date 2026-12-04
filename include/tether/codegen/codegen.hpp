@@ -32,6 +32,7 @@ enum class EmitMode : std::uint8_t {
     object_file,
     static_library,
     executable,
+    obligations,
 };
 
 class LlvmEmitter {

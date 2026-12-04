@@ -20,6 +20,7 @@
 // CEP:ASSUMES: argv points to the process command line.
 // CEP:COST: constant beyond the pipeline.
 // CEP:EVIDENCE: conformance usage and version cases.
+// CEP:ID: DRIVER-104
 auto main(int argc, char** argv) -> int {
     const char** first = const_cast<const char**>(argv + 1);
     std::span<const char* const> arguments(first, static_cast<std::size_t>(argc > 0 ? argc - 1 : 0));
@@ -29,6 +30,7 @@ auto main(int argc, char** argv) -> int {
         if (parsed.error() == tether::driver::ExitCode::usage) {
             std::fprintf(stderr, "usage: tetherc <input.tth> [-o <output>] [--emit=ir|obj] "
                                  "[-O0|-O1|-O2|-O3|-Os|-Oz] [--stop-after=<stage>] [--no-verify]\n");
+            std::fprintf(stderr, "       [--profile=A|B|C] [--emit=obligations] [--obligations=<dir>] [--obligation-verdicts=<file>]\n");
         }
         return static_cast<int>(parsed.error());
     }

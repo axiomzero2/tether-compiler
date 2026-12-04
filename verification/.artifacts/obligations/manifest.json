@@ -1,0 +1,10 @@
+{
+  "obligations": [
+    {"id": "tether.obl.divide.ensures.1", "function": "divide", "kind": "ensures", "payload": "result == numerator / denominator", "encoding": "encoded", "limitation": "", "required": true, "query": "divide.ensures.1.smt2"}
+  ],
+  "assumptions": [
+    {"function": "divide", "kind": "requires", "payload": "denominator != 0_i64"}
+  ],
+  "translation_failures": 0,
+  "bound_limited": 0
+}

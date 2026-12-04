@@ -32,6 +32,7 @@ enum class Stage : std::uint8_t {
     match = 6,
     lower = 7,
     llvm = 8,
+    verify = 9,
 };
 
 enum class DiagId : std::uint32_t {
@@ -123,6 +124,13 @@ enum class DiagId : std::uint32_t {
     // Lowering and backend.
     lower_unsupported_construct = 9001,
     llvm_verification_failed = 9002,
+
+    // Verification engine (TTH-006, CEP-SMT-01).
+    verify_unproven_obligation = 9010,
+    verify_unsupported_payload = 9011,
+    verify_contract_not_bool = 9012,
+    verify_missing_verdicts = 9013,
+    verify_unauthorized_assumption = 9014,
     driver_usage = 9500,
     driver_file_read = 9501,
     driver_output_write = 9502,

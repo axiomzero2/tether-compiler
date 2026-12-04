@@ -17,6 +17,7 @@
 
 #include "tether/codegen/codegen.hpp"
 #include "tether/core/diag.hpp"
+#include "tether/verify/verify.hpp"
 
 namespace tether::driver {
 
@@ -25,6 +26,7 @@ enum class Stage : std::uint8_t {
     parse,
     typecheck,
     borrowcheck,
+    verify,
     tir,
     codegen,
 };
@@ -41,9 +43,12 @@ enum class ExitCode : std::uint8_t {
 struct Options {
     std::string input_path;
     std::string output_path;
+    std::string obligations_dir;
+    std::string verdicts_path;
     codegen::EmitMode emit_mode = codegen::EmitMode::llvm_ir_text;
     codegen::OptimizationLevel optimization = codegen::OptimizationLevel::o0;
     Stage stop_after = Stage::codegen;
+    verify::Profile profile = verify::Profile::standard;
     bool verify_ir = true;
 };
 

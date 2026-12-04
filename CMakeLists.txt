@@ -102,6 +102,10 @@ add_library(tether_lib STATIC
     cold/ir/tir_build_flow.cpp
     cold/codegen/llvm_emit.cpp
     cold/codegen/llvm_emit_module.cpp
+    cold/verify/verify_build.cpp
+    cold/verify/verify_encode.cpp
+    cold/verify/verify_generate.cpp
+    cold/verify/verify_write.cpp
     cold/driver/driver.cpp)
 
 target_precompile_headers(tether_lib PRIVATE <cstdint> <cstddef>)
@@ -141,7 +145,8 @@ foreach(UNIT_TEST IN ITEMS
         tests/unit/sema/typecheck_reserved_test.cpp
         tests/unit/sema/borrow_test.cpp
         tests/unit/ir/tir_test.cpp
-        tests/unit/codegen/codegen_test.cpp)
+        tests/unit/codegen/codegen_test.cpp
+        tests/unit/verify/verify_test.cpp)
     get_filename_component(test_name "${UNIT_TEST}" NAME_WE)
     add_executable(unit_${test_name} "${UNIT_TEST}")
     target_compile_options(unit_${test_name} PRIVATE -UNDEBUG)

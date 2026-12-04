@@ -1,0 +1,7 @@
+session TetherHOL = HOL +
+  options [document = false]
+  theories
+    TetherCheckedArithmetic
+    TetherArena
+    TetherInterner
+    TetherTermination

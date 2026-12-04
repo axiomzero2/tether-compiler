@@ -186,6 +186,8 @@ auto diagnostic_stage_name(Stage stage) noexcept -> std::string_view {
         return "lower";
     case Stage::llvm:
         return "llvm";
+    case Stage::verify:
+        return "verify";
     }
     return "lex";
 }
@@ -268,6 +270,11 @@ auto diagnostic_message(DiagId id) noexcept -> std::string_view {
     case DiagId::unsafe_missing_contract: return "unsafe function is missing requires or ensures clauses";
     case DiagId::unsafe_wrong_authority: return "unsafe operation requires a different authority than the active one";
     case DiagId::lower_unsupported_construct: return "construct cannot be lowered by this backend";
+    case DiagId::verify_unproven_obligation: return "required proof obligation is not discharged";
+    case DiagId::verify_unsupported_payload: return "contract payload uses a construct the verifier cannot encode";
+    case DiagId::verify_contract_not_bool: return "contract clause expression must evaluate to bool";
+    case DiagId::verify_missing_verdicts: return "profile C requires an obligation-verdicts file";
+    case DiagId::verify_unauthorized_assumption: return "trusted assumption is not authorized by the verdicts file";
     case DiagId::llvm_verification_failed: return "LLVM verification rejected the module";
     case DiagId::driver_usage: return "command line usage is invalid";
     case DiagId::driver_file_read: return "input file could not be read";

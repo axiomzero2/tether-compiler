@@ -36,6 +36,10 @@ inline constexpr std::uint32_t kTypeRawPtr = 15U;
 inline constexpr std::uint32_t kTypeSelf = 16U;
 inline constexpr std::uint32_t kValueSelf = 17U;
 
+// The postcondition name of an ensures clause (TTH-006 section 4.3); the
+// parser seeds the spelling so contract payloads resolve by builtin id.
+inline constexpr std::uint32_t kValueResult = 18U;
+
 // Intrinsic value forms recognized in call position.
 inline constexpr std::uint32_t kFnDrop = 20U;
 inline constexpr std::uint32_t kFnCopy = 21U;
@@ -103,9 +107,13 @@ inline constexpr std::uint32_t kAttrRepr = 130U;
 inline constexpr std::uint32_t kAttrCopy = 131U;
 inline constexpr std::uint32_t kAttrNonExhaustive = 132U;
 
-// Contract clause kinds (TTH-010 unsafe fn contracts).
+// Contract clause kinds (TTH-006, TTH-010; the parser-local reads/modifies/
+// decreases encodings mirror these constants).
 inline constexpr std::uint32_t kContractRequires = 1U;
 inline constexpr std::uint32_t kContractEnsures = 2U;
+inline constexpr std::uint32_t kContractReads = 3U;
+inline constexpr std::uint32_t kContractModifies = 4U;
+inline constexpr std::uint32_t kContractDecreases = 5U;
 
 // Named lifetime spellings seeded by the pipeline.
 inline constexpr std::uint32_t kLifetimeA = 140U;

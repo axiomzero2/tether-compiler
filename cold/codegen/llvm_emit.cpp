@@ -323,6 +323,12 @@ private:
     std::vector<llvm::Function*> function_table_{};
     std::map<std::uint32_t, llvm::Value*> values_{};
     std::map<std::uint32_t, llvm::BasicBlock*> blocks_{};
+    // Result-cell protocol state (k_flag_result_cell / k_flag_result_store):
+    // the flagged allocas, their per-edge stores, and their merge loads,
+    // recorded during instruction emission for phi conversion.
+    std::map<std::uint32_t, llvm::AllocaInst*> cell_allocas_{};
+    std::vector<std::pair<llvm::StoreInst*, std::uint32_t>> cell_stores_{};
+    std::vector<std::pair<llvm::LoadInst*, std::uint32_t>> cell_loads_{};
     bool ok_ = true;
 };
 
@@ -489,6 +495,16 @@ auto ModuleBuilder::declare_panic_and_externs() noexcept -> void {
         return true;
     }
 
+    // Bind each TIR parameter value id onto its LLVM argument so body
+    // references and mut-parameter entry stores resolve through the shared
+    // value environment (TIR params are fresh values, not instructions).
+    for (std::uint32_t param = 0; param < function.param_count; ++param) {
+        const ir::TirParam* p = function.params[param];
+        if (p != nullptr) {
+            define_value(p->value.id, fn->getArg(static_cast<unsigned>(param)));
+        }
+    }
+
     // Create blocks in TIR order first so branch targets resolve.
     for (std::uint32_t block_index = 0; block_index < function.block_count; ++block_index) {
         const ir::TirBlock* block = function.blocks[block_index];
@@ -518,6 +534,9 @@ auto ModuleBuilder::declare_panic_and_externs() noexcept -> void {
     }
     values_.clear();
     blocks_.clear();
+    cell_allocas_.clear();
+    cell_stores_.clear();
+    cell_loads_.clear();
     return true;
 }
 
@@ -572,6 +591,11 @@ auto ModuleBuilder::declare_panic_and_externs() noexcept -> void {
                                            instruction.const_bits != 0U ? instruction.const_bits : 1U);
         }
         produced = builder_.CreateAlloca(pointee, nullptr, "slot");
+        if ((instruction.flags & ir::k_flag_result_cell) != 0U) {
+            if (auto* cell = llvm::dyn_cast<llvm::AllocaInst>(produced)) {
+                cell_allocas_.insert_or_assign(instruction.result.id, cell);
+            }
+        }
         break;
     }
     case TirOpcode::alloca_static:
@@ -594,6 +618,9 @@ auto ModuleBuilder::declare_panic_and_externs() noexcept -> void {
                                                                           : llvm::Type::getInt8Ty(context_),
                                                    address);
         load->setAlignment(llvm::Align(lowerer_.value_alignment(instruction.result.type)));
+        if (cell_allocas_.count(instruction.lhs.id) != 0U) {
+            cell_loads_.emplace_back(load, instruction.lhs.id);
+        }
         produced = load;
         break;
     }
@@ -609,6 +636,9 @@ auto ModuleBuilder::declare_panic_and_externs() noexcept -> void {
         }
         llvm::StoreInst* store = builder_.CreateStore(rhs, address);
         store->setAlignment(llvm::Align(lowerer_.value_alignment(instruction.lhs.type)));
+        if ((instruction.flags & ir::k_flag_result_store) != 0U) {
+            cell_stores_.emplace_back(store, instruction.lhs.id);
+        }
         break;
     }
     case TirOpcode::add:
@@ -922,83 +952,70 @@ auto ModuleBuilder::declare_panic_and_externs() noexcept -> void {
     return ok_;
 }
 
-// CEP:WHAT: Converts result-cell allocas and their per-edge stores into phi nodes at merge blocks.
-// CEP:WHY: The TIR join protocol (k_flag_result_cell plus one k_flag_result_store per incoming edge plus a single load) lowers into one phi per cell, preserving the language-defined merge semantics.
+// CEP:WHAT: Converts flagged result cells and their per-edge stores into phi nodes at merge blocks.
+// CEP:WHY: The TIR join protocol (k_flag_result_cell plus one k_flag_result_store per incoming edge plus a single load) lowers into one phi per cell; user mut bindings are never flagged and always keep their alloca form, so no shape heuristic runs over the emitted IR.
 // CEP:STATUS: complete
-// CEP:FAILURE: leaves the cell as alloca/store/load when an edge store is missing, keeping IR valid rather than fabricating a phi.
-// CEP:ASSUMES: cell allocas, stores, and loads were emitted in earlier passes.
-// CEP:COST: O(cells x edges).
-// CEP:EVIDENCE: if/else phi case of tests/unit/codegen/codegen_test.cpp.
+// CEP:FAILURE: leaves the cell as alloca/store/load when an edge store is missing or a cell carries more than one load, keeping IR valid rather than fabricating a phi.
+// CEP:ASSUMES: cell allocas, stores, and loads were recorded during instruction emission; recorded pointers stay live until this pass runs.
+// CEP:COST: O(cells x (edges + stores)).
+// CEP:EVIDENCE: if/else phi case of tests/unit/codegen/codegen_test.cpp; mut-binding cells of the driver smoke programs keep their alloca/store/load shape.
 // CEP:ID: CODEGEN-013
 [[nodiscard]] auto ModuleBuilder::resolve_cells() noexcept -> bool {
-    for (auto& [block_id, bb] : blocks_) {
-        // Find the leading load instructions of this block whose pointer feeds from a cell alloca.
-        for (llvm::Instruction& insn : *bb) {
-            auto* load = llvm::dyn_cast<llvm::LoadInst>(&insn);
-            if (load == nullptr) {
-                continue;
+    // A cell converts only when it has exactly one recorded merge load.
+    std::map<std::uint32_t, std::size_t> loads_per_cell{};
+    for (const auto& [load, cell_id] : cell_loads_) {
+        loads_per_cell[cell_id] += 1U;
+    }
+    for (const auto& [load, cell_id] : cell_loads_) {
+        const auto cell_entry = cell_allocas_.find(cell_id);
+        if (load == nullptr || cell_entry == cell_allocas_.end() || cell_entry->second == nullptr) {
+            continue;
+        }
+        if (loads_per_cell[cell_id] != 1U) {
+            continue;
+        }
+        llvm::BasicBlock* merge = load->getParent();
+        if (merge == nullptr) {
+            continue;
+        }
+        // Last recorded store per predecessor edge targeting this cell.
+        std::map<llvm::BasicBlock*, llvm::StoreInst*> stored_on_edge{};
+        for (const auto& [store, store_cell] : cell_stores_) {
+            if (store_cell == cell_id && store != nullptr && store->getParent() != nullptr) {
+                stored_on_edge[store->getParent()] = store;
             }
-            auto* alloca = llvm::dyn_cast<llvm::AllocaInst>(load->getPointerOperand());
-            if (alloca == nullptr) {
-                continue;
+        }
+        llvm::SmallVector<std::pair<llvm::BasicBlock*, llvm::Value*>, 4> incoming{};
+        bool complete = true;
+        for (llvm::BasicBlock* predecessor : llvm::predecessors(merge)) {
+            const auto found = stored_on_edge.find(predecessor);
+            if (found == stored_on_edge.end() || found->second == nullptr) {
+                complete = false;
+                break;
             }
-            // Cell allocas are single-block allocas named "slot" with exactly one user load
-            // in a DIFFERENT block; plain allocas have their loads in the same block.
-            // The TIR builder marks result cells by emitting the alloca with no local use.
-            if (alloca->getParent() == bb) {
-                bool used_in_same_block = false;
-                for (llvm::User* user : alloca->users()) {
-                    if (auto* user_insn = llvm::dyn_cast<llvm::Instruction>(user)) {
-                        if (user_insn->getParent() == bb && user_insn != llvm::dyn_cast<llvm::Instruction>(load)) {
-                            used_in_same_block = true;
-                        }
-                    }
-                }
-                if (used_in_same_block) {
-                    continue;
-                }
+            incoming.emplace_back(predecessor, found->second->getValueOperand());
+        }
+        if (!complete || incoming.empty()) {
+            continue;
+        }
+        llvm::PHINode* phi = llvm::PHINode::Create(
+            load->getType(), static_cast<unsigned>(incoming.size()), "join", merge->begin());
+        for (const auto& [predecessor, value] : incoming) {
+            phi->addIncoming(value, predecessor);
+        }
+        load->replaceAllUsesWith(phi);
+        load->eraseFromParent();
+        llvm::SmallVector<llvm::StoreInst*, 4> doomed{};
+        for (const auto& [store, store_cell] : cell_stores_) {
+            if (store_cell == cell_id && store != nullptr) {
+                doomed.push_back(store);
             }
-            // Collect per-predecessor stored values targeting this cell.
-            llvm::SmallVector<std::pair<llvm::BasicBlock*, llvm::Value*>, 4> incoming;
-            bool complete = true;
-            for (llvm::BasicBlock* predecessor : llvm::predecessors(bb)) {
-                llvm::Value* stored = nullptr;
-                for (llvm::Instruction& pred_insn : *predecessor) {
-                    auto* store = llvm::dyn_cast<llvm::StoreInst>(&pred_insn);
-                    if (store != nullptr && store->getPointerOperand() == alloca) {
-                        stored = store->getValueOperand();
-                    }
-                }
-                if (stored == nullptr) {
-                    complete = false;
-                    break;
-                }
-                incoming.emplace_back(predecessor, stored);
-            }
-            if (!complete || incoming.size() < 2U) {
-                continue;
-            }
-            llvm::PHINode* phi = llvm::PHINode::Create(
-                load->getType(), static_cast<unsigned>(incoming.size()), "join", bb->begin());
-            for (auto& [pred_block, value] : incoming) {
-                phi->addIncoming(value, pred_block);
-            }
-            load->replaceAllUsesWith(phi);
-            load->eraseFromParent();
-            // Remove the cell stores; the alloca itself dies when unused.
-            llvm::SmallVector<llvm::StoreInst*, 4> doomed;
-            for (llvm::User* user : alloca->users()) {
-                auto* store = llvm::dyn_cast<llvm::StoreInst>(user);
-                if (store != nullptr) {
-                    doomed.push_back(store);
-                }
-            }
-            for (llvm::StoreInst* store : doomed) {
-                store->eraseFromParent();
-            }
-            if (alloca->use_empty()) {
-                alloca->eraseFromParent();
-            }
+        }
+        for (llvm::StoreInst* store : doomed) {
+            store->eraseFromParent();
+        }
+        if (cell_entry->second->use_empty()) {
+            cell_entry->second->eraseFromParent();
         }
     }
     return true;

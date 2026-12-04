@@ -253,6 +253,7 @@ auto diagnostic_message(DiagId id) noexcept -> std::string_view {
     case DiagId::interrupt_shared_violation: return "shared access violates the interrupt access rule";
     case DiagId::reentrant_acquisition: return "exclusive resource is acquired reentrantly";
     case DiagId::self_referential_struct: return "structure contains a reference into its own storage";
+    case DiagId::assign_immutable: return "assignment target is not declared mut";
     case DiagId::effect_missing: return "operation requires an effect missing from the declared set";
     case DiagId::effect_authority: return "operation requires an unsafe authority that is not declared";
     case DiagId::effect_operator_restriction: return "operator implementation declares a prohibited effect";

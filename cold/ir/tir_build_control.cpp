@@ -156,8 +156,15 @@ struct MatchArmView {
         if (!current_terminated) {
             emit_br(merge_block);
         }
-    } else if (!then_result.is_void && !then_result.terminated) {
-        fail(core::DiagId::lower_unsupported_construct, expr.range);
+    } else {
+        if (!then_result.is_void && !then_result.terminated) {
+            fail(core::DiagId::lower_unsupported_construct, expr.range);
+        }
+        // An else-less if still falls through its empty else edge into the
+        // merge block; without this edge the else block has no terminator.
+        if (!current_terminated) {
+            emit_br(merge_block);
+        }
     }
 
     switch_to(merge_block);
@@ -218,6 +225,11 @@ struct MatchArmView {
     bool has_cell = false;
     bool has_type = false;
     std::uint32_t next_test = new_block();
+    // The scrutinee block must fall into the first arm test; without this
+    // edge the predecessor block of the chain is left without a terminator.
+    if (!current_terminated) {
+        emit_br(next_test);
+    }
     switch_to(next_test);
     const std::size_t arm_total = arms.size();
     for (std::size_t arm_index = 0; arm_index < arm_total; ++arm_index) {

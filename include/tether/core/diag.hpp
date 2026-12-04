@@ -100,6 +100,7 @@ enum class DiagId : std::uint32_t {
     interrupt_shared_violation = 5010,
     reentrant_acquisition = 5011,
     self_referential_struct = 5012,
+    assign_immutable = 5013,
 
     // Effects (TTH-007).
     effect_missing = 6001,

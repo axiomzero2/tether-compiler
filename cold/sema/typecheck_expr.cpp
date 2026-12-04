@@ -831,6 +831,23 @@ auto check_assign(TypeCheckState& state, const ast::Expr& expr) noexcept -> Type
     if (!is_place_expression(*target)) {
         return mismatch_diag(state, expr.range);
     }
+    // Mutation consent (TTH-004): a write through a local binding requires the
+    // binding to be declared mut; dereference writes are checked against the
+    // exclusive loan by the borrow checker, not here.
+    if (target->kind != ast::NodeKind::expr_unary) {
+        const ast::Expr* root = target;
+        while (root->kind == ast::NodeKind::expr_field && root->lhs != nullptr) {
+            root = root->lhs;
+        }
+        if (root->kind == ast::NodeKind::expr_ident
+            || root->kind == ast::NodeKind::expr_path) {
+            const LocalBinding* binding = lookup_binding(state, root->name_id);
+            if (binding != nullptr && !binding->is_mut) {
+                emit_diag(state, core::DiagId::assign_immutable, expr.range);
+                return state.error_type;
+            }
+        }
+    }
     const auto op = static_cast<ast::AssignOp>(expr.assign_op);
     if (op != ast::AssignOp::plain) {
         ast::Expr binary_view{};
@@ -1420,8 +1437,16 @@ auto check_statement(TypeCheckState& state, const ast::Node& statement) noexcept
     const bool is_expression_statement = statement.kind == ast::NodeKind::expr_stmt
         || (statement.kind >= ast::NodeKind::expr_literal && statement.kind <= ast::NodeKind::expr_block);
     if (is_expression_statement) {
-        const ast::Expr& expression = static_cast<const ast::Expr&>(statement);
-        const Type* produced = check_expression(state, expression, nullptr);
+        const ast::Expr* expression = static_cast<const ast::Expr*>(&statement);
+        // The parser wraps terminated expression statements in an expr_stmt
+        // node whose lhs carries the payload expression (the same contract the
+        // borrow walker and TIR builder unwrap); the payload is what gets
+        // checked, so statement-position assignments, calls, and returns keep
+        // their full type, conversion, and effect rules.
+        if (statement.kind == ast::NodeKind::expr_stmt && expression->lhs != nullptr) {
+            expression = expression->lhs;
+        }
+        const Type* produced = check_expression(state, *expression, nullptr);
         if (produced != nullptr && produced->kind != TypeKind::unit && produced->kind != TypeKind::never
             && !is_copy_type(state, produced)) {
             emit_diag(state, core::DiagId::unused_owned_value, statement.range);
@@ -1429,9 +1454,12 @@ auto check_statement(TypeCheckState& state, const ast::Node& statement) noexcept
         return;
     }
     switch (statement.kind) {
+    case ast::NodeKind::let_stmt:
     case ast::NodeKind::var_decl:
     case ast::NodeKind::const_decl:
     case ast::NodeKind::static_decl:
+        // The parser emits let_stmt for let statements; var_decl is the
+        // declaration-position spelling. Both carry the VarDecl layout.
         check_var_declaration(state, static_cast<const ast::VarDecl&>(statement));
         return;
     case ast::NodeKind::defer_stmt:

@@ -110,24 +110,18 @@ struct ArithPlan {
     return plan;
 }
 
-// CEP:WHAT: Resolves a literal kind field that may carry a raw scalar TypeKind or the base|suffix<<8 encoding.
-// CEP:WHY: The parser convention for literal kinds is shared with sema::names.hpp; lowering must accept both spellings deterministically so either parser encoding lands on the same TIR.
+// CEP:WHAT: Resolves a literal kind field in the base|suffix<<8 encoding of sema::names.hpp.
+// CEP:WHY: The parser convention for literal kinds is shared with sema::names.hpp; lowering must decode the same field sema types so every literal lands on one TIR type.
 // CEP:STATUS: complete
-// CEP:FAILURE: returns false when the kind matches no convention; callers emit type_no_inference.
-// CEP:ASSUMES: raw TypeKinds occupy 0..15; base|suffix encodings carry the literal base in the low byte.
+// CEP:FAILURE: returns false when the base or suffix matches no convention; callers emit type_no_inference.
+// CEP:ASSUMES: the literal base rides the low byte and the suffix id rides bits 8 and above.
 // CEP:COST: O(1).
 // CEP:EVIDENCE: tests/unit/ir/tir_test.cpp literal cases.
 // CEP:ID: TIR-131
 [[nodiscard]] auto decode_literal_kind(std::uint32_t literal_kind,
                                        sema::TypeKind* direct_kind) noexcept -> bool {
-    const auto as_kind = static_cast<sema::TypeKind>(literal_kind);
-    if (literal_kind <= 15U) {
-        if (literal_kind == 0U) {
-            return false;  // context-typed by convention
-        }
-        *direct_kind = as_kind;
-        return true;
-    }
+    // Every producer encodes literal kinds as base | suffix << 8 (parser and
+    // programmatic builders alike); unsuffixed numerics stay context-typed.
     const std::uint32_t base = literal_kind & k_literal_base_shift_mask;
     const std::uint32_t suffix = sema::builtin::literal_suffix(literal_kind);
     switch (base) {
@@ -325,7 +319,8 @@ static auto memcpy_bits(std::uint64_t* out_bits, const double* value,
     result.type = type;
     result.is_void = false;
     if (kind == sema::TypeKind::bool_) {
-        result.value = emit_const_bool(expr.integer_value != 0);
+        result.value = emit_const_bool(
+            sema::builtin::literal_base(expr.literal_kind) == sema::builtin::kLiteralBaseTrue);
     } else if (kind == sema::TypeKind::f32 || kind == sema::TypeKind::f64) {
         TirInstruction* instruction = make_instr();
         if (instruction != nullptr) {
@@ -344,6 +339,12 @@ static auto memcpy_bits(std::uint64_t* out_bits, const double* value,
         result.value = emit_const_int(expr.integer_value, type);
     }
     return result;
+}
+
+// The parser emits bare identifiers as expr_path (with self as the one
+// expr_ident spelling); every place context must accept both forms.
+[[nodiscard]] auto is_bare_name_expr(const ast::Expr& expr) noexcept -> bool {
+    return expr.kind == ast::NodeKind::expr_ident || expr.kind == ast::NodeKind::expr_path;
 }
 
 [[nodiscard]] auto TirBuilder::FunctionState::lower_ident(const ast::Expr& expr) noexcept
@@ -541,7 +542,7 @@ static auto memcpy_bits(std::uint64_t* out_bits, const double* value,
         return result;
     }
     if (op == ast::UnaryOp::addr_of) {
-        if (expr.lhs == nullptr || expr.lhs->kind != ast::NodeKind::expr_ident) {
+        if (expr.lhs == nullptr || !is_bare_name_expr(*expr.lhs)) {
             return lower_unsupported(expr);
         }
         Binding* binding = find_binding(expr.lhs->name_id);
@@ -571,7 +572,7 @@ static auto memcpy_bits(std::uint64_t* out_bits, const double* value,
     if (expr.lhs == nullptr) {
         return lower_unsupported(expr);
     }
-    if (expr.lhs->kind == ast::NodeKind::expr_ident) {
+    if (is_bare_name_expr(*expr.lhs)) {
         Binding* binding = find_binding(expr.lhs->name_id);
         if (binding == nullptr || binding->direct) {
             fail(core::DiagId::lower_unsupported_construct, expr.range);
@@ -583,7 +584,7 @@ static auto memcpy_bits(std::uint64_t* out_bits, const double* value,
     }
     if (expr.lhs->kind == ast::NodeKind::expr_field) {
         const ast::Expr& base = *expr.lhs->lhs;
-        if (base.kind != ast::NodeKind::expr_ident) {
+        if (!is_bare_name_expr(base)) {
             return lower_unsupported(expr);
         }
         Binding* binding = find_binding(base.name_id);
@@ -660,7 +661,7 @@ static auto memcpy_bits(std::uint64_t* out_bits, const double* value,
 
 [[nodiscard]] auto TirBuilder::FunctionState::lower_field(const ast::Expr& expr) noexcept
     -> ExprResult {
-    if (expr.lhs == nullptr || expr.lhs->kind != ast::NodeKind::expr_ident) {
+    if (expr.lhs == nullptr || !is_bare_name_expr(*expr.lhs)) {
         return lower_unsupported(expr);
     }
     Binding* binding = find_binding(expr.lhs->name_id);

@@ -32001,3 +32001,2893 @@ A stable source-level API does not automatically provide a stable binary interfa
 
 These guarantees must be specified separately and validated together.
 
+
+
+# TTH-021: Abstract Interpretation and Static Program Analysis
+
+**Specification ID:** TTH-021  
+**Title:** Abstract Interpretation and Static Program Analysis  
+**Component:** Tether Abstract Interpretation Engine (TAIE)  
+**Status:** Proposed Design  
+**Architecture:** Unified, interprocedural, flow-sensitive abstract interpretation  
+**Execution:** One optional compiler analysis phase  
+**Primary representation:** Tether Typed Semantic IR  
+**Backend:** LLVM  
+**Dependencies:** TTH-001 through TTH-020
+
+---
+
+# 1. Purpose
+
+TTH-021 defines the architecture and behavior of the Tether Abstract Interpretation Engine (TAIE).
+
+TAIE is an optional static-analysis facility integrated into the Tether compiler.
+
+Its purpose is to reason about possible program behavior using conservative mathematical abstractions of runtime states.
+
+It should establish properties that ordinary type checking, ownership analysis, and local compiler diagnostics cannot always establish.
+
+Target properties include:
+
+- Integer range safety.
+- Arithmetic overflow safety.
+- Division safety.
+- Shift validity.
+- Buffer bounds.
+- Pointer validity.
+- Pointer provenance.
+- Memory initialization.
+- Memory lifetime.
+- Alignment.
+- Allocation and deallocation correctness.
+- Resource consumption.
+- Stack bounds under explicit assumptions.
+- Lock discipline.
+- Selected concurrency properties.
+- Protocol and typestate invariants.
+- Function preconditions and postconditions.
+- Interprocedural invariants.
+
+TAIE is not a symbolic execution engine, theorem prover, model checker, or optimizer.
+
+It is one abstract interpreter with multiple cooperating abstract domains.
+
+## 1.1 Fundamental principle
+
+> TAIE MUST conservatively approximate every program behavior represented by its analysis model. It MUST NOT claim that a property is proven when an execution capable of violating that property remains possible within the abstract state.
+
+The engine must prefer uncertainty over an incorrect safety conclusion.
+
+## 1.2 Single-engine requirement
+
+TAIE MUST be implemented as one integrated analysis engine.
+
+The implementation MUST NOT introduce separate compiler analysis phases for:
+
+- Numeric analysis.
+- Pointer analysis.
+- Memory analysis.
+- Initialization analysis.
+- Resource analysis.
+- Lock analysis.
+- Protocol analysis.
+
+These capabilities are domains within the same abstract state and share one analysis framework.
+
+The engine may perform internal iterations, fixed-point calculations, state joins, domain reductions, and summary computations.
+
+Those operations are internal execution of the same analysis phase, not separate compiler pipeline passes.
+
+---
+
+# 2. Architectural position
+
+TAIE operates on Tether's typed semantic intermediate representation after mandatory frontend validation and before LLVM lowering.
+
+The intended compiler pipeline is:
+
+```text
+Tether Source
+     |
+     v
+Parsing and Name Resolution
+     |
+     v
+Type Checking
+     |
+     v
+Ownership and Lifetime Analysis
+     |
+     v
+Effect and Execution-Context Analysis
+     |
+     v
+Control-Flow Construction
+     |
+     v
+Typed Semantic IR
+     |
+     v
++----------------------------------+
+|                                  |
+|     TAIE: One Optional Phase     |
+|                                  |
+|  Unified Abstract Interpretation |
+|                                  |
++----------------------------------+
+     |
+     v
+TAIE Results and Diagnostics
+     |
+     v
+Tether-to-LLVM Lowering
+     |
+     v
+LLVM IR
+     |
+     v
+LLVM Optimization and Code Generation
+     |
+     v
+Machine Code
+```
+
+The analyzer must consume the established compiler representations rather than maintain a parallel semantic representation of the language.
+
+## 2.1 Input requirements
+
+TAIE receives:
+
+- Typed expressions and declarations.
+- Control-flow graphs.
+- SSA value relationships, where available.
+- Variable and aggregate information.
+- Ownership facts.
+- Lifetime information.
+- Effect declarations and summaries.
+- Execution-context restrictions.
+- Type layout information.
+- Allocation and deallocation operations.
+- Function contracts.
+- Relevant target properties.
+- Call graph information.
+
+The compiler may construct an immutable analysis view over these representations.
+
+That view must preserve source-level semantics.
+
+## 2.2 Output requirements
+
+TAIE produces:
+
+- Proven abstract properties.
+- Definite violations.
+- Potential violations.
+- Unknown properties.
+- Resource-bound information.
+- Function summaries.
+- Analysis provenance.
+- Diagnostics.
+
+TAIE MUST NOT modify source-language semantics or modify LLVM IR as an optimization mechanism.
+
+Its results may contribute to verification reports and compiler diagnostics.
+
+## 2.3 Mandatory safety independence
+
+Disabling TAIE MUST NOT weaken Tether's mandatory type safety, ownership safety, lifetime enforcement, effect enforcement, or other language guarantees.
+
+TAIE provides additional analysis.
+
+It does not establish the baseline guarantees on which safe Tether depends.
+
+---
+
+# 3. Design principles
+
+TAIE follows the following architectural requirements.
+
+### 3.1 Soundness before precision
+
+Every abstract operation must preserve all possible concrete outcomes.
+
+An imprecise result is acceptable.
+
+An incorrect proof of safety is not.
+
+### 3.2 Shared analysis state
+
+All domains operate on one abstract state.
+
+Facts obtained from one domain must be available to other domains through sound reduction operations.
+
+### 3.3 Flow sensitivity
+
+The abstract state must change as execution moves through a function's control-flow graph.
+
+A fact established by a condition should be usable in the corresponding branch.
+
+### 3.4 Bounded path sensitivity
+
+The analyzer may preserve multiple abstract states where doing so provides substantial additional precision.
+
+The number of preserved states must be bounded.
+
+### 3.5 Interprocedural reasoning
+
+Function calls must be analyzed through abstract function summaries rather than treated as completely opaque operations.
+
+### 3.6 Selective precision
+
+Expensive abstractions must be used where they materially improve the result.
+
+The engine must not apply the most expensive relational or memory analysis to every value in every function.
+
+### 3.7 Predictable resource consumption
+
+The engine must have enforceable limits on execution time, memory consumption, state growth, summary generation, and iteration count.
+
+### 3.8 Incremental reuse
+
+Previously computed summaries should be reused when their dependencies and relevant compilation inputs have not changed.
+
+### 3.9 Explicit uncertainty
+
+Unknown information must remain unknown.
+
+The analyzer must never turn incomplete analysis into a successful proof.
+
+---
+
+# 4. Mathematical foundation
+
+TAIE models program execution through concrete states and abstract states.
+
+## 4.1 Concrete program states
+
+Let:
+
+\[
+\Sigma
+\]
+
+be the set of possible concrete program states.
+
+A concrete state includes the information relevant to executing the program:
+
+- Variable values.
+- Memory contents.
+- Object identities.
+- Pointer values.
+- Allocation states.
+- Initialization states.
+- Ownership state.
+- Resource state.
+- Execution context.
+- Relevant synchronization state.
+
+A program instruction defines a transition relation:
+
+\[
+F : \mathcal{P}(\Sigma) \rightarrow \mathcal{P}(\Sigma)
+\]
+
+where \(\mathcal{P}(\Sigma)\) denotes sets of concrete states.
+
+This relation may be nondeterministic.
+
+For example, a function receiving an unconstrained integer argument may have multiple possible execution outcomes.
+
+## 4.2 Abstract states
+
+An abstract state summarizes a set of concrete states.
+
+Let:
+
+\[
+\widehat{\Sigma}
+\]
+
+be the abstract-state domain.
+
+TAIE defines an abstraction relation:
+
+\[
+\alpha : \mathcal{P}(\Sigma) \rightarrow \widehat{\Sigma}
+\]
+
+and a concretization function:
+
+\[
+\gamma : \widehat{\Sigma} \rightarrow \mathcal{P}(\Sigma)
+\]
+
+The concretization function describes the concrete states represented by an abstract state.
+
+For example:
+
+\[
+x \in [0,255]
+\]
+
+represents every concrete integer value of \(x\) within that interval.
+
+## 4.3 Sound abstract transfer
+
+For every concrete transition \(F\), TAIE implements an abstract transfer:
+
+\[
+\widehat{F} : \widehat{\Sigma} \rightarrow \widehat{\Sigma}
+\]
+
+The transfer must satisfy:
+
+\[
+F(\gamma(\widehat{\sigma}))
+\subseteq
+\gamma(\widehat{F}(\widehat{\sigma}))
+\]
+
+The abstract result may include additional impossible states.
+
+It must not exclude a possible concrete result.
+
+This is the fundamental soundness condition.
+
+## 4.4 Abstract ordering
+
+Abstract states form a partially ordered domain.
+
+The ordering:
+
+\[
+a \sqsubseteq b
+\]
+
+means that \(a\) is at least as precise as \(b\).
+
+Equivalently:
+
+\[
+\gamma(a) \subseteq \gamma(b)
+\]
+
+The implementation must provide valid ordering operations for its abstract domains.
+
+## 4.5 Bottom and top
+
+Each domain must define:
+
+- Bottom, representing no possible concrete states.
+- Top, representing any state permitted by the domain's type and execution model.
+
+For example, an impossible branch may produce bottom.
+
+An entirely unconstrained unsigned 32-bit value may produce:
+
+\[
+[0,2^{32}-1]
+\]
+
+The compiler must not confuse top with a proven safe value.
+
+## 4.6 Join
+
+The join operation:
+
+\[
+a \sqcup b
+\]
+
+must contain every state represented by either operand.
+
+It is used when control-flow paths merge.
+
+Join must be sound, associative, commutative, and idempotent.
+
+## 4.7 Widening
+
+The widening operator:
+
+\[
+a \nabla b
+\]
+
+accelerates convergence in domains with potentially infinite ascending chains.
+
+It must produce a conservative upper approximation.
+
+Widening may reduce precision, but it must preserve soundness.
+
+## 4.8 Narrowing
+
+The narrowing operator:
+
+\[
+a \triangle b
+\]
+
+may recover precision after widening has established a stable approximation.
+
+Narrowing must preserve the correctness of the established approximation and must operate under a finite iteration budget.
+
+---
+
+# 5. Abstract-state architecture
+
+TAIE uses one composite abstract state.
+
+The proposed state is:
+
+\[
+\widehat{\sigma} =
+(\widehat{V},\widehat{M},\widehat{P},
+ \widehat{R},\widehat{X})
+\]
+
+Where:
+
+| Component | Responsibility |
+|---|---|
+| \(\widehat{V}\) | Abstract values and numeric properties |
+| \(\widehat{M}\) | Memory objects, pointers, and initialization |
+| \(\widehat{P}\) | Relational constraints and path information |
+| \(\widehat{R}\) | Resource and allocation state |
+| \(\widehat{X}\) | Execution context, synchronization, and protocol state |
+
+These components are not independent analysis passes.
+
+They are parts of the same state.
+
+Every relevant transfer operation may update multiple components.
+
+## 5.1 Value environment
+
+The value environment maps SSA values, variables, and relevant aggregate projections to abstract values.
+
+Conceptually:
+
+```text
+ValueEnvironment:
+    ValueId -> AbstractValue
+```
+
+An abstract value may contain:
+
+```text
+AbstractValue
+├── NumericState
+├── NullnessState
+├── PointerState
+├── TypeState
+├── InitializationState
+└── RelevantRelationalFacts
+```
+
+Not every field applies to every value.
+
+Domain-specific information must not be allocated unnecessarily.
+
+## 5.2 Memory state
+
+The abstract memory state maps abstract memory locations to their abstract contents and properties.
+
+```text
+MemoryState:
+    AbstractLocation -> AbstractObjectState
+```
+
+It must support field-sensitive and allocation-site-sensitive information.
+
+## 5.3 Path state
+
+The path state contains the constraints and partitions needed to reason about branches.
+
+It may contain:
+
+- Variable inequalities.
+- Equalities.
+- Constant constraints.
+- Nullness conditions.
+- Enum variant conditions.
+- Allocation-origin constraints.
+- Selected branch predicates.
+
+It must have bounded size.
+
+## 5.4 Resource state
+
+The resource state tracks abstract quantities and ownership relationships.
+
+Examples:
+
+- Number of outstanding allocations.
+- Allocated bytes.
+- Capacity remaining.
+- Stack consumption.
+- Number of outstanding handles.
+- Resource ownership.
+- Resource escape.
+
+## 5.5 Execution state
+
+The execution state tracks selected properties of the current execution context.
+
+Examples:
+
+- Current context.
+- Locks definitely held.
+- Locks possibly held.
+- Lock-order relationships.
+- Task ownership.
+- Interrupt nesting information.
+- Resource protocol state.
+- Selected typestate information.
+
+---
+
+# 6. Abstract domains
+
+TAIE uses a reduced product of cooperating domains.
+
+Each domain provides abstract representations, transfer functions, joins, ordering, widening, narrowing where applicable, and soundness requirements.
+
+## 6.1 Numeric domain
+
+The numeric domain reasons about integer and supported floating-point values.
+
+It is responsible for:
+
+- Integer range analysis.
+- Overflow.
+- Underflow.
+- Division.
+- Modulo.
+- Shift validity.
+- Integer conversion.
+- Bitwise operations.
+- Alignment-related arithmetic.
+- Loop induction variables.
+
+### 6.1.1 Intervals
+
+For an integer variable:
+
+\[
+x \in [l,u]
+\]
+
+where \(l\) and \(u\) represent known lower and upper bounds.
+
+An interval may represent:
+
+- A singleton value.
+- A finite range.
+- A type-wide range.
+- An unbounded abstract integer domain, where appropriate.
+
+For fixed-width integer types, the concrete type limits must remain explicit.
+
+### 6.1.2 Congruences
+
+The congruence domain tracks modular relationships.
+
+For example:
+
+\[
+x \equiv 0 \pmod 8
+\]
+
+This can establish alignment properties and constrain loop increments.
+
+### 6.1.3 Known bits
+
+The known-bit domain tracks bits guaranteed to be zero or one.
+
+For a 32-bit integer:
+
+```text
+Known zero bits: 0xFFFFFF00
+Known one bits:  0x00000005
+```
+
+The abstraction must preserve consistency.
+
+Conflicting known-bit constraints produce bottom.
+
+### 6.1.4 Finite value sets
+
+Small sets of exact possible values may be retained.
+
+For example:
+
+\[
+x \in \{1,4,8,16\}
+\]
+
+The maximum number of retained values must be bounded.
+
+When that bound is reached, the set must be abstracted into a conservative representation.
+
+### 6.1.5 Bit-vector semantics
+
+Integer arithmetic must follow the exact Tether integer model.
+
+The interpreter must distinguish:
+
+- Checked arithmetic.
+- Wrapping arithmetic.
+- Saturating arithmetic.
+- Defined modular operations.
+- Signed arithmetic.
+- Unsigned arithmetic.
+
+Bit-vector operations must respect their actual widths.
+
+The implementation must not substitute unbounded mathematical integer semantics where doing so would misrepresent machine arithmetic.
+
+### 6.1.6 Floating-point analysis
+
+Floating-point analysis must respect the relevant Tether floating-point contract.
+
+The analyzer may track:
+
+- Finite intervals.
+- Positive and negative infinity possibilities.
+- NaN possibilities.
+- Signed zero.
+- Rounding uncertainty.
+- Known constants.
+
+When exact floating-point reasoning cannot be established, the abstract domain must preserve a conservative approximation.
+
+### 6.1.7 Numeric failure properties
+
+The numeric domain should establish:
+
+- No signed overflow where prohibited.
+- No unsigned overflow where checked semantics are required.
+- No division by zero.
+- No invalid shift amount.
+- No invalid narrowing conversion.
+- No arithmetic violation of required bounds.
+
+---
+
+## 6.2 Relational domain
+
+The relational domain tracks relationships between variables.
+
+It is necessary because many useful safety properties cannot be established from independent intervals.
+
+### 6.2.1 Difference constraints
+
+The engine should support constraints of the form:
+
+\[
+x-y \leq c
+\]
+
+These can be represented using difference-bound matrices.
+
+### 6.2.2 Octagon constraints
+
+The engine should support:
+
+\[
+\pm x \pm y \leq c
+\]
+
+This permits relationships between pairs of variables without requiring a full polyhedral domain.
+
+### 6.2.3 Sparse affine constraints
+
+Selected affine relationships may be preserved.
+
+Examples:
+
+\[
+x = 2y + 4
+\]
+
+\[
+size = count \times element\_size
+\]
+
+The implementation must constrain the number and complexity of these relationships.
+
+### 6.2.4 Constraint selection
+
+Relational information should be retained based on relevance.
+
+Priority should be given to variables involved in:
+
+- Memory indexing.
+- Pointer arithmetic.
+- Allocation sizes.
+- Loop conditions.
+- Array lengths.
+- Bounds checks.
+- Arithmetic safety.
+- Resource capacities.
+- Function contracts.
+
+The engine must not attempt unrestricted relational analysis of every variable in every function.
+
+### 6.2.5 Relational reduction
+
+Relational facts must reduce compatible interval information.
+
+For example:
+
+\[
+x-y \leq 0
+\]
+
+combined with known bounds on \(y\) can tighten the interval for \(x\).
+
+Conversely, interval information may identify impossible relational constraints.
+
+Every reduction must preserve the represented concrete states.
+
+---
+
+## 6.3 Pointer and memory domain
+
+The pointer and memory domain tracks object identity, pointer offsets, provenance, permissions, and memory validity.
+
+### 6.3.1 Abstract memory objects
+
+Each abstract memory object should identify:
+
+- Origin.
+- Allocation site or external source.
+- Abstract extent.
+- Alignment.
+- Address space.
+- Lifetime.
+- Permissions.
+- Initialization state.
+- Ownership status.
+- Escape information.
+
+Potential origins include:
+
+- Stack allocations.
+- Heap allocations.
+- Static objects.
+- Function parameters.
+- Foreign memory.
+- Physical memory.
+- Device mappings.
+- DMA regions.
+- Unknown external memory.
+
+### 6.3.2 Allocation-site sensitivity
+
+Allocations should generally be identified by allocation site.
+
+Repeated executions of the same allocation site may be summarized into one abstract object.
+
+Where separate instances materially affect correctness, bounded context-sensitive allocation identities may be retained.
+
+### 6.3.3 Points-to sets
+
+An abstract pointer may refer to one or more abstract objects.
+
+Example:
+
+```text
+AbstractPointer
+├── Possible targets:
+│   ├── allocation_12
+│   └── allocation_18
+├── Nullness: NonNull
+├── Offset: [0, 12]
+└── Address space: Ordinary
+```
+
+Points-to sets must be bounded.
+
+When the target limit is reached, the analyzer must conservatively merge possible targets into summary objects.
+
+It must never discard an existing possible target.
+
+### 6.3.4 Pointer offsets
+
+Offsets should be represented using the numeric and relational domains.
+
+The interpreter must distinguish:
+
+- In-object offsets.
+- One-past-the-end positions.
+- Out-of-object offsets.
+- Unknown offsets.
+
+The language's pointer arithmetic and provenance semantics remain authoritative.
+
+### 6.3.5 Provenance
+
+Pointer provenance must be tracked independently of numeric address information.
+
+An integer address does not automatically establish valid pointer provenance.
+
+The abstract state must distinguish:
+
+- Known originating object.
+- Known exposed address.
+- Recovered provenance under an explicit valid operation.
+- Unknown provenance.
+- Invalid or lost provenance under the relevant language rules.
+
+### 6.3.6 Memory partitioning
+
+Abstract memory should use multiple granularities.
+
+The implementation may track:
+
+1. Entire allocation.
+2. Aggregate fields.
+3. Array regions.
+4. Individual scalar objects.
+5. Summarized regions.
+
+This permits field-sensitive and region-sensitive reasoning.
+
+### 6.3.7 Strong and weak updates
+
+A strong update may replace an abstract memory value when the destination is known to identify exactly one concrete abstract location under the analysis model.
+
+A weak update must conservatively join the new value with existing possible values when multiple destinations may be affected.
+
+The analyzer must not perform a strong update on an ambiguous points-to set.
+
+### 6.3.8 Memory permissions
+
+The memory domain must track relevant permissions:
+
+- Read.
+- Write.
+- Execute.
+- Restricted.
+- Device-specific access.
+
+Memory protection and address-space semantics must respect TTH-005.
+
+### 6.3.9 Memory validity properties
+
+The domain should establish or flag:
+
+- Null dereferences.
+- Out-of-bounds accesses.
+- Invalid pointer arithmetic.
+- Use-after-free.
+- Access after object destruction.
+- Invalid alignment.
+- Writes through insufficient permissions.
+- Reads from uninitialized memory.
+- Invalid address-space operations.
+- Invalid lifetime assumptions.
+
+---
+
+## 6.4 Initialization and object-state domain
+
+This domain tracks initialization and the availability of values.
+
+### 6.4.1 Initialization lattice
+
+Candidate states:
+
+```text
+Uninitialized
+Initialized
+MaybeInitialized
+Moved
+Destroyed
+MaybeDestroyed
+Unknown
+```
+
+The abstract domain must define a valid partial ordering and joins.
+
+`Unknown` must represent insufficient knowledge, not valid initialization.
+
+### 6.4.2 Field sensitivity
+
+Aggregates should be tracked at field granularity where practical.
+
+For:
+
+```rust
+struct Descriptor {
+    address: u64,
+    length: usize,
+    flags: u32,
+}
+```
+
+the analyzer should be able to establish:
+
+```text
+address: Initialized
+length: Initialized
+flags: Uninitialized
+```
+
+It must not incorrectly conclude that the entire aggregate is ready for use.
+
+### 6.4.3 Array initialization
+
+Large arrays require summarized initialization states.
+
+The analyzer may track:
+
+- Entirely initialized.
+- Entirely uninitialized.
+- Partially initialized.
+- Known initialized prefix.
+- Known initialized ranges.
+- Unknown element initialization.
+
+Representations must remain bounded.
+
+### 6.4.4 Ownership integration
+
+The mandatory ownership analyzer remains the authority for language-level ownership enforcement.
+
+TAIE consumes its results.
+
+TAIE may supplement them with abstract memory state when unsafe pointers, FFI, indirect accesses, or complex object interactions are involved.
+
+### 6.4.5 Destruction
+
+Object destruction must update the abstract object state.
+
+The analyzer should detect:
+
+- Destruction of an uninitialized object.
+- Repeated destruction.
+- Access after destruction.
+- Reclamation while references or device access may remain.
+- Invalid partial aggregate destruction.
+
+---
+
+## 6.5 Resource domain
+
+The resource domain tracks quantities, capacities, acquisition, release, and ownership.
+
+### 6.5.1 Resources
+
+Supported resource categories should include:
+
+- Allocated memory.
+- Stack consumption.
+- Fixed-capacity storage.
+- Pool capacity.
+- Handles.
+- File descriptors.
+- Device resources.
+- Outstanding tasks.
+- Outstanding asynchronous operations.
+- Resource ownership.
+
+### 6.5.2 Quantitative representation
+
+Resource quantities should use bounded intervals or other compatible numeric abstractions.
+
+For example:
+
+\[
+allocated\_bytes \in [0,4096]
+\]
+
+This may establish a memory bound.
+
+An unknown upper bound must remain unknown.
+
+### 6.5.3 Allocation tracking
+
+Allocation operations must update:
+
+- Allocation count.
+- Allocated size.
+- Allocation identity.
+- Resource ownership.
+- Potential peak consumption.
+- Associated destruction obligations.
+
+### 6.5.4 Deallocation tracking
+
+Deallocation must account for:
+
+- Allocation identity.
+- Matching layout.
+- Ownership.
+- Outstanding references.
+- Outstanding hardware access.
+- Repeated release.
+
+### 6.5.5 Resource escape
+
+A resource transferred to another function, module, task, device, or external component must not automatically be classified as leaked.
+
+The analyzer must distinguish:
+
+- Definitely released.
+- Definitely retained by a known owner.
+- Transferred to a known external owner.
+- Possibly leaked.
+- Unknown.
+
+### 6.5.6 Stack bounds
+
+The analyzer should calculate abstract stack requirements from:
+
+- Local object sizes.
+- Stack allocations.
+- Nested calls.
+- Recursive calls.
+- Target stack alignment.
+- Relevant runtime overhead where known.
+
+A finite bound may only be reported when call depth and the required execution assumptions are established.
+
+Unbounded recursion or unknown external stack usage must prevent an unconditional finite-bound claim.
+
+### 6.5.7 Resource guarantees
+
+Potential resource results include:
+
+- Maximum known allocation.
+- Maximum known stack consumption.
+- Maximum outstanding handles.
+- Capacity sufficiency.
+- Potential exhaustion.
+- Unbounded resource consumption.
+- Unknown resource consumption.
+
+---
+
+## 6.6 Execution and protocol domain
+
+This domain tracks selected execution-context and protocol information.
+
+It must remain integrated with the rest of the abstract state.
+
+### 6.6.1 Execution context
+
+Possible context categories include:
+
+- Task.
+- Thread.
+- Interrupt.
+- NMI.
+- Atomic section.
+- Async poll.
+- Boot.
+- Shutdown.
+- Panic.
+
+Context transitions must follow TTH-007 and TTH-008.
+
+### 6.6.2 Lock state
+
+The engine should track:
+
+- Locks definitely held.
+- Locks possibly held.
+- Locks released.
+- Lock acquisition relationships.
+- Lock-order history within the abstract execution.
+
+At control-flow joins, must-held and may-held information must be merged conservatively.
+
+### 6.6.3 Lock-order relationships
+
+An acquisition of lock B while holding A establishes:
+
+\[
+A \rightarrow B
+\]
+
+Potential cycles can be reported as possible deadlocks.
+
+A reported cycle is not automatically proof that a deadlocking execution is reachable.
+
+### 6.6.4 Protocol state
+
+Selected resource protocols may be modeled as finite abstract states.
+
+Example:
+
+```text
+CPUOwned
+Prepared
+DeviceOwned
+Completed
+Released
+```
+
+The analyzer may use verified protocol contracts to reject or report invalid transitions.
+
+It must not invent protocol guarantees for external code without a declared contract.
+
+### 6.6.5 Concurrency limitations
+
+TAIE is not an exhaustive concurrent-state model checker.
+
+Its concurrency domain provides conservative static reasoning about known ownership, lock, resource, and execution-context relationships.
+
+It MUST NOT claim complete verification of arbitrary weak-memory concurrent algorithms.
+
+---
+
+# 7. Reduced-product integration
+
+The domains must exchange information through sound reduction operations.
+
+This is a core requirement of TAIE.
+
+## 7.1 Reduction examples
+
+| Source information | Resulting refinement |
+|---|---|
+| Numeric interval | Narrows pointer offset |
+| Relational constraint | Narrows array index |
+| Pointer extent | Establishes valid index range |
+| Known alignment | Narrows possible pointer offsets |
+| Non-null fact | Removes null pointer alternatives |
+| Ownership fact | Refines object lifetime |
+| Initialization fact | Establishes valid memory-read conditions |
+| Allocation capacity | Refines resource upper bounds |
+| Branch condition | Refines every compatible domain |
+| Function postcondition | Refines caller state |
+
+## 7.2 Reduction soundness
+
+Every reduction function MUST preserve the concretization of the state.
+
+If:
+
+\[
+\widehat{\sigma}' =
+Reduce(\widehat{\sigma})
+\]
+
+then:
+
+\[
+\gamma(\widehat{\sigma})
+=
+\gamma(\widehat{\sigma}')
+\]
+
+for a reduction that is purely precision-improving.
+
+An implementation may use multiple successive reduction operations.
+
+A reduction that removes a possible concrete state is unsound.
+
+## 7.3 Reduction scheduling
+
+The engine should apply reductions when information changes materially.
+
+For example, a new bounds constraint should trigger relevant numeric, relational, and pointer reductions.
+
+It should not repeatedly recompute unrelated domain information.
+
+The implementation should use dependency tracking to determine which reductions need reevaluation.
+
+## 7.4 Reduction convergence
+
+Reduction operations must converge under the engine's bounded representation.
+
+If they cannot reach full reduction within the available budget, the remaining state must still be sound.
+
+---
+
+# 8. Control-flow analysis
+
+TAIE is flow-sensitive.
+
+It uses the existing Tether control-flow graph.
+
+## 8.1 Program-point states
+
+Each relevant basic block has an incoming abstract state and an outgoing abstract state.
+
+Conceptually:
+
+```text
+BlockState
+├── IncomingState
+├── InstructionTransfers
+└── OutgoingState
+```
+
+The outgoing state of one block contributes to the incoming state of its successors.
+
+## 8.2 Branch refinement
+
+Conditional branches refine state using their conditions.
+
+For:
+
+```rust
+if index < length {
+    use_element(index);
+}
+```
+
+the true branch gains:
+
+\[
+index < length
+\]
+
+The false branch gains:
+
+\[
+index \geq length
+\]
+
+The relational and numeric domains refine their respective information.
+
+## 8.3 Switch and pattern matching
+
+Pattern matches must refine the abstract state based on known discriminants and pattern constraints.
+
+For an enum:
+
+```rust
+match state {
+    State::Ready(value) => {
+        // ...
+    }
+    State::Failed(error) => {
+        // ...
+    }
+}
+```
+
+Each branch should receive the corresponding possible variant.
+
+Impossible variants may be removed when their exclusion is established.
+
+## 8.4 SSA joins
+
+SSA value relationships must be preserved across merge points.
+
+Phi-like operations are represented by joining the abstract values of their incoming definitions under the corresponding predecessor constraints.
+
+## 8.5 Path infeasibility
+
+If an abstract branch state becomes bottom, that branch is infeasible under the current abstraction.
+
+The analyzer may omit it from further propagation.
+
+It must not declare a branch infeasible merely because its constraints are inconvenient to the analysis.
+
+## 8.6 Exceptional and failure paths
+
+Analysis must include:
+
+- Ordinary returns.
+- Error returns.
+- Panic paths.
+- Diverging paths.
+- Cleanup paths.
+- Destruction paths.
+- Cancellation paths where applicable.
+
+The control-flow model must retain required cleanup semantics.
+
+---
+
+# 9. Bounded path sensitivity
+
+Full path enumeration is prohibited.
+
+TAIE uses bounded trace partitioning.
+
+## 9.1 Purpose
+
+Path partitioning preserves multiple abstract states when combining them would destroy important information.
+
+Examples include:
+
+- Null and non-null paths.
+- Different allocation origins.
+- Successful and failed bounds checks.
+- Distinct enum variants.
+- Different lock states.
+- Different ownership-transfer outcomes.
+
+## 9.2 Partition identity
+
+A partition may be identified by selected predicates or abstract conditions.
+
+The implementation must not depend on arbitrary runtime execution traces.
+
+## 9.3 Partition merging
+
+When the partition budget is exhausted, states must be joined.
+
+The join must retain all possible represented behavior.
+
+Precision may decrease.
+
+Soundness must not.
+
+## 9.4 Partition selection
+
+Partitioning should prioritize conditions affecting:
+
+- Memory safety.
+- Arithmetic validity.
+- Resource bounds.
+- Ownership.
+- Function contracts.
+- Pointer validity.
+
+Partitioning every ordinary boolean expression is unnecessary.
+
+---
+
+# 10. Loop analysis and fixed-point computation
+
+Loops require fixed-point calculation.
+
+A single traversal cannot generally establish all possible loop states.
+
+## 10.1 Loop headers
+
+Each loop header has an abstract state representing all reachable states at that point.
+
+Predecessor states are joined into this state.
+
+## 10.2 Fixed-point iteration
+
+The engine repeatedly evaluates the loop body and propagates its abstract results.
+
+Iteration continues until:
+
+- A stable state is reached.
+- A configured iteration limit is reached.
+- A resource budget is exhausted.
+
+## 10.3 Widening
+
+Widening must be applied to guarantee convergence for domains with infinite ascending chains.
+
+The implementation must define widening operations for every domain that requires them.
+
+## 10.4 Widening points
+
+Candidate widening points include:
+
+- Loop headers.
+- Recursive summary cycles.
+- Other cyclic control-flow regions.
+
+Widening placement must be deterministic under an identical analysis configuration.
+
+## 10.5 Threshold widening
+
+Widening thresholds should incorporate known values such as:
+
+- Type limits.
+- Zero.
+- Array capacities.
+- Allocation sizes.
+- Loop comparison constants.
+- Contract bounds.
+- Platform limits.
+
+These thresholds help preserve useful bounds while ensuring convergence.
+
+## 10.6 Narrowing
+
+A bounded narrowing phase may refine widened results.
+
+Narrowing must not restart unrestricted iteration.
+
+The exact maximum iteration count is configuration-dependent.
+
+## 10.7 Loop termination
+
+TAIE may prove termination for selected loop structures when a valid decreasing measure or finite bound is established.
+
+It must not claim general termination.
+
+A failed termination proof is not automatically proof of nontermination.
+
+---
+
+# 11. Transfer-function semantics
+
+Every supported semantic IR instruction must have a defined abstract transfer function.
+
+## 11.1 Arithmetic
+
+Arithmetic transfer functions update numeric state and may update error or failure information.
+
+For:
+
+\[
+z = x+y
+\]
+
+the numeric domain computes a sound approximation of all possible results.
+
+For checked arithmetic, overflow conditions must be represented as possible failure outcomes.
+
+For wrapping arithmetic, results must follow the exact modular semantics.
+
+## 11.2 Comparisons
+
+Comparisons produce abstract boolean values and refine relational information.
+
+The result may be:
+
+- Definitely true.
+- Definitely false.
+- Unknown.
+
+Where the result is definitely false or true, impossible control-flow successors may be eliminated.
+
+## 11.3 Conversions
+
+Conversions must model:
+
+- Width changes.
+- Signedness changes.
+- Truncation.
+- Extension.
+- Saturation.
+- Failure conditions.
+- Representation validity.
+
+## 11.4 Memory reads
+
+A memory-read transfer must inspect:
+
+- Pointer validity.
+- Provenance.
+- Bounds.
+- Alignment.
+- Permissions.
+- Object lifetime.
+- Initialization.
+
+If a property cannot be established, its result must remain uncertain or produce a potential violation.
+
+## 11.5 Memory writes
+
+A memory-write transfer must update:
+
+- Abstract memory contents.
+- Initialization state.
+- Relevant aliases.
+- Resource state where appropriate.
+- Escape information.
+- Memory permissions.
+
+Strong updates require a sufficiently precise unique destination.
+
+Otherwise, weak updates are required.
+
+## 11.6 Allocation
+
+Allocation transfer functions create or update abstract allocation objects.
+
+They must account for:
+
+- Allocation size.
+- Alignment.
+- Memory domain.
+- Initialization.
+- Allocation failure.
+- Ownership.
+- Resource consumption.
+
+## 11.7 Deallocation
+
+Deallocation must update allocation lifetime and resource state.
+
+Possible invalid conditions include:
+
+- Double deallocation.
+- Mismatched allocator.
+- Mismatched layout.
+- Deallocation while references remain.
+- Deallocation while hardware ownership remains.
+
+## 11.8 Function calls
+
+A call uses an available abstract function summary.
+
+The summary updates caller-visible state according to the function's effects, contracts, return abstraction, and resource behavior.
+
+## 11.9 Atomics
+
+Atomic transfer functions must respect TTH-008 semantics.
+
+The engine may track atomic values and synchronization relationships where soundly represented.
+
+It must not treat an atomic access as an ordinary non-atomic load or store.
+
+## 11.10 Volatile and MMIO
+
+Volatile access and MMIO must preserve their distinct semantics.
+
+The analyzer must account for observable device accesses and unknown hardware state.
+
+A normal-memory pointer abstraction must not silently be applied to device memory.
+
+## 11.11 Inline assembly
+
+Inline assembly must supply sufficient operand, memory, register, and control-flow descriptions for the analyzer.
+
+Unmodeled side effects must invalidate the affected abstract knowledge conservatively.
+
+## 11.12 Panic and error operations
+
+Panic, error, abort, and divergence operations must propagate their relevant control-flow outcomes.
+
+Cleanup and resource states must be updated along applicable paths.
+
+---
+
+# 12. Interprocedural analysis
+
+TAIE performs interprocedural analysis through abstract function summaries.
+
+## 12.1 Function summary
+
+A function summary contains:
+
+```text
+FunctionSummary
+├── Input Abstraction
+├── Preconditions
+├── Return Abstraction
+├── Postconditions
+├── Memory Reads
+├── Memory Writes
+├── Ownership Transitions
+├── Allocation and Deallocation
+├── Resource Consumption
+├── Lock Behavior
+├── Execution-Context Requirements
+├── Failure Outcomes
+└── Uncertainty
+```
+
+The summary describes the function's behavior at the abstraction level TAIE can establish.
+
+## 12.2 Summary input
+
+Function summaries must identify assumptions about:
+
+- Parameter values.
+- Parameter aliasing.
+- Pointer provenance.
+- Input object validity.
+- Global state.
+- Required contracts.
+- Relevant execution context.
+
+## 12.3 Summary output
+
+Summaries may establish:
+
+- Result ranges.
+- Result nullness.
+- Result provenance.
+- Memory modifications.
+- Object lifetime transitions.
+- Resource consumption.
+- Ownership transfer.
+- Possible error outcomes.
+- Required lock state.
+- Preserved invariants.
+
+## 12.4 Context sensitivity
+
+TAIE uses selective context sensitivity.
+
+Different calling contexts may receive separate abstract summaries when their relevant inputs differ sufficiently to affect safety or resource results.
+
+The engine must cap specialization.
+
+Contexts that exceed the limit must be joined conservatively.
+
+## 12.5 Call graph
+
+The compiler supplies the available call graph.
+
+TAIE must support:
+
+- Direct calls.
+- Indirect calls.
+- Virtual calls.
+- Function pointers.
+- Recursive calls.
+- Callback registration.
+- Foreign function declarations.
+
+## 12.6 Strongly connected components
+
+The call graph must be partitioned into strongly connected components.
+
+Nonrecursive components may be analyzed according to dependency order.
+
+Recursive components require fixed-point summary computation.
+
+## 12.7 Recursive summaries
+
+A recursive summary begins with a conservative initial approximation.
+
+The analyzer refines the summary through recursive transfer and joining.
+
+Widening must ensure convergence.
+
+If the summary cannot be established within budget, affected properties remain unknown.
+
+## 12.8 Unknown callees
+
+An unknown callee must not be assumed to preserve arbitrary caller state.
+
+The analyzer must use available effects, contracts, ABI declarations, and ownership information.
+
+Where these are insufficient, it must conservatively invalidate relevant information.
+
+A completely unknown external function may be assumed to affect all state within its permitted capabilities.
+
+It must not automatically be assumed to have permission to modify state outside those capabilities.
+
+## 12.9 Summary validity
+
+A cached summary is valid only for its complete dependency identity.
+
+Its cache identity must account for:
+
+- Function body.
+- Relevant type definitions.
+- Function signature.
+- Contracts.
+- Effects.
+- Ownership assumptions.
+- Callee summaries.
+- Target properties.
+- Analysis configuration.
+- Applicable language specification revision.
+
+---
+
+# 13. Unsafe code and FFI
+
+TAIE should provide particularly valuable analysis for code that cannot be fully validated through ordinary ownership rules.
+
+## 13.1 Unsafe blocks
+
+Unsafe operations must update the abstract state according to their actual semantics.
+
+The analyzer must not assume that entering an unsafe block invalidates every known fact.
+
+It should preserve established facts and invalidate only the information that may have been affected.
+
+## 13.2 Pointer operations
+
+Raw pointer operations must be analyzed using:
+
+- Provenance.
+- Nullness.
+- Bounds.
+- Alignment.
+- Allocation identity.
+- Lifetime.
+- Permissions.
+- Initialization.
+
+## 13.3 FFI calls
+
+Foreign function contracts may establish:
+
+- Parameter ownership.
+- Borrowing behavior.
+- Memory modifications.
+- Nullability.
+- Result validity.
+- Allocation behavior.
+- Callback behavior.
+- Error conditions.
+
+When a trusted or validated contract is unavailable, TAIE must conservatively account for the foreign call.
+
+## 13.4 Inline assembly
+
+Inline assembly must provide an analyzable declaration of:
+
+- Inputs.
+- Outputs.
+- Clobbered registers.
+- Memory effects.
+- Control-flow effects.
+- Required architecture state.
+
+If important effects are unknown, the affected abstract state must become conservative.
+
+## 13.5 No automatic trust
+
+An unsafe function's documentation is not automatically a machine-checked proof.
+
+TAIE may use its contract as an analysis assumption, but must label the result as conditional on that contract.
+
+---
+
+# 14. Concurrency and synchronization analysis
+
+The concurrency domain is part of TAIE's unified abstract state.
+
+It is not an independent model-checking engine.
+
+## 14.1 Protected resources
+
+The engine should associate shared resources with known synchronization conditions.
+
+For example:
+
+```text
+Resource X
+Protection:
+    Mutex A
+```
+
+A write under a proven held-lock condition may be considered protected under the corresponding lock discipline.
+
+## 14.2 Must-held and may-held locks
+
+The analyzer must track both:
+
+- Locks definitely held.
+- Locks that may be held.
+
+At a control-flow join, only locks held on every incoming path are must-held.
+
+## 14.3 Lock ordering
+
+Lock acquisitions contribute to an abstract lock-order graph.
+
+Cycles are potential deadlock findings.
+
+## 14.4 Task suspension
+
+The analyzer must identify resources and locks retained across suspension points.
+
+It should evaluate whether those retained resources violate declared execution or cancellation constraints.
+
+## 14.5 Interrupt contexts
+
+Interrupt and NMI operations must be analyzed using their declared context restrictions.
+
+The engine may identify:
+
+- Blocking operations in restricted contexts.
+- Potentially unsafe lock usage.
+- Invalid reentrancy assumptions.
+- CPU-local resource misuse.
+- Resources held across forbidden transitions.
+
+## 14.6 Atomic operations
+
+Atomic state must retain its TTH-008 memory-ordering semantics.
+
+TAIE may establish selected local properties but must not claim unrestricted weak-memory correctness.
+
+## 14.7 Concurrency result classification
+
+Concurrency findings must distinguish:
+
+- Established protocol violation.
+- Possible lock-order cycle.
+- Potential conflicting shared access.
+- Unknown synchronization behavior.
+- Unsupported concurrency behavior.
+
+---
+
+# 15. Resource-bound analysis
+
+Resource analysis is a core capability, particularly for kernels, embedded programs, and real-time systems.
+
+## 15.1 Memory consumption
+
+TAIE should estimate or bound:
+
+- Stack allocations.
+- Heap allocations.
+- Region allocations.
+- Pool usage.
+- Fixed-capacity structures.
+- Outstanding objects.
+- Peak tracked allocation.
+
+An upper bound may only be reported when the analyzer can establish the relevant assumptions.
+
+## 15.2 Stack consumption
+
+Stack analysis must use call-graph information.
+
+It must consider:
+
+- Local variables.
+- Stack-allocated objects.
+- Nested calls.
+- Recursion.
+- Dynamic stack allocation.
+- Target stack alignment.
+- Relevant runtime overhead.
+
+## 15.3 Recursion
+
+Unbounded recursion prevents an unconditional finite stack-bound claim unless the recursive depth can be bounded through the analyzed contracts and control flow.
+
+## 15.4 Loop allocation
+
+Allocation inside loops must account for iteration bounds.
+
+An unbounded loop may produce unbounded allocation consumption.
+
+## 15.5 Capacity analysis
+
+The analyzer should establish whether a fixed-capacity resource is sufficient.
+
+For example:
+
+\[
+0 \leq occupancy \leq capacity
+\]
+
+A capacity violation may be reported when occupancy can exceed the established limit.
+
+## 15.6 Execution time
+
+TAIE may reason about loop counts and selected operation counts.
+
+It does not establish exact worst-case execution time by default.
+
+Hardware execution costs, cache effects, branch prediction, scheduling, and external interruptions require additional assumptions that are outside the baseline abstract execution model.
+
+---
+
+# 16. Compile-time execution
+
+TAIE may analyze compile-time functions using the same abstract interpretation engine when their semantics are represented in the shared semantic IR.
+
+The analysis must distinguish compile-time operations from runtime operations.
+
+It must respect:
+
+- Compile-time-only values.
+- Compile-time memory.
+- Compile-time resource limits.
+- Target-dependent constants.
+- Compile-time effects.
+- Macro execution isolation.
+
+The analyzer must not treat compile-time values as runtime addresses or memory objects.
+
+Compile-time analysis remains part of the one TAIE invocation, not a separate analyzer.
+
+Support for every procedural macro implementation is not assumed.
+
+---
+
+# 17. Analysis algorithm
+
+TAIE uses one integrated worklist-based fixed-point algorithm.
+
+## 17.1 Initialization
+
+The engine initializes:
+
+- Function analysis states.
+- Control-flow entry states.
+- Abstract parameter values.
+- Memory and ownership assumptions.
+- Function summaries.
+- Resource counters.
+- Execution-context information.
+
+## 17.2 Worklist
+
+The engine maintains a shared worklist of analysis nodes.
+
+A node identifies the relevant function, control-flow location, and abstract context.
+
+When an abstract state changes, its dependent nodes are scheduled.
+
+## 17.3 Transfer
+
+The engine applies the instruction's abstract transfer function.
+
+All affected domains are updated.
+
+## 17.4 Reduction
+
+Relevant cross-domain reduction operations are scheduled.
+
+The engine uses dependency information to avoid unnecessary reductions.
+
+## 17.5 Join
+
+Successor states receive the outgoing abstract state.
+
+Where multiple paths meet, the engine performs a sound join.
+
+## 17.6 Widening
+
+At identified cyclic regions, the engine applies widening according to the configured policy.
+
+## 17.7 Summary propagation
+
+Function-summary changes schedule affected callers.
+
+Recursive summary cycles are handled through component-level fixed points.
+
+## 17.8 Termination
+
+Execution terminates when:
+
+- The worklist is empty.
+- A stable post-fixpoint is reached.
+- A configured analysis limit is reached.
+- A fatal internal analysis failure occurs.
+
+Resource-limit termination must preserve all previously established sound facts but must not claim that unfinished properties have been proven.
+
+---
+
+# 18. Internal implementation architecture
+
+The implementation should separate abstract domain definitions from scheduling and orchestration.
+
+This is internal modularity, not multiple analysis engines.
+
+## 18.1 Core components
+
+```text
+TAIE
+├── Analysis Coordinator
+├── Abstract State
+│   ├── Value Environment
+│   ├── Memory State
+│   ├── Relational State
+│   ├── Resource State
+│   └── Execution State
+├── Abstract Domain Operations
+│   ├── Ordering
+│   ├── Join
+│   ├── Widening
+│   ├── Narrowing
+│   └── Reduction
+├── Transfer Semantics
+├── Control-Flow Worklist
+├── Function Summary Engine
+├── Call Graph and SCC Management
+├── Budget Manager
+├── Incremental Summary Cache
+└── Result and Diagnostic Generation
+```
+
+## 18.2 Domain contract
+
+Each abstract domain must implement a consistent internal contract.
+
+Conceptually:
+
+```rust
+trait AbstractDomain {
+    type State;
+
+    fn bottom() -> Self::State;
+
+    fn top(context: &AnalysisContext) -> Self::State;
+
+    fn less_equal(
+        left: &Self::State,
+        right: &Self::State,
+    ) -> bool;
+
+    fn join(
+        left: &Self::State,
+        right: &Self::State,
+    ) -> Self::State;
+
+    fn widen(
+        previous: &Self::State,
+        next: &Self::State,
+        thresholds: &WideningThresholds,
+    ) -> Self::State;
+
+    fn reduce(
+        state: &mut Self::State,
+        facts: &ReductionFacts,
+    ) -> ReductionResult;
+}
+```
+
+This is illustrative internal architecture. The final representation should use Rust-compatible ownership and performance characteristics.
+
+Domain operations must avoid unnecessary copying of large abstract states.
+
+## 18.3 State ownership
+
+The analysis coordinator owns scheduling and convergence.
+
+Domain components own the semantics of their abstract representations.
+
+They must not independently schedule unrelated compiler phases or build competing control-flow representations.
+
+## 18.4 Memory management
+
+TAIE should use bounded memory management appropriate for compiler execution.
+
+Potential implementation techniques include:
+
+- Arena-backed temporary allocations.
+- Interned identifiers.
+- Compact abstract-state representations.
+- Structural sharing.
+- Copy-on-write where beneficial.
+- Efficient bitsets.
+- Sparse constraint storage.
+- Bounded summary storage.
+
+These are implementation techniques and do not alter the language semantics.
+
+---
+
+# 19. Precision management
+
+A highly precise analysis is useful only if it can finish predictably.
+
+TAIE must manage precision explicitly.
+
+## 19.1 Precision hierarchy
+
+The analyzer may choose between:
+
+1. Constant values.
+2. Small finite value sets.
+3. Intervals.
+4. Strided intervals and congruences.
+5. Known-bit information.
+6. Relational constraints.
+7. Sparse affine relationships.
+8. Bounded path partitions.
+9. Field-sensitive memory partitions.
+
+These are cooperating representations, not sequential analyzer passes.
+
+## 19.2 Selective relational tracking
+
+Relational constraints should be created or retained when they contribute to a relevant property.
+
+Examples include:
+
+- Index versus length.
+- Offset versus allocation extent.
+- Allocation size versus capacity.
+- Loop counter versus termination bound.
+- Resource occupancy versus available capacity.
+
+## 19.3 Selective memory sensitivity
+
+Memory tracking may use increasing precision:
+
+- Allocation-level.
+- Region-level.
+- Field-level.
+- Element-level.
+
+Precision should increase only where relevant and permitted by the state budget.
+
+## 19.4 Conservative degradation
+
+When the engine exceeds a representation limit, it must degrade precision safely.
+
+Examples:
+
+- Merge finite sets into intervals.
+- Merge pointer targets into summary objects.
+- Merge path partitions.
+- Replace unavailable relational information with top.
+- Replace detailed array initialization with a conservative summary.
+- Mark resource bounds unknown.
+
+The degraded state must still contain all possible concrete states.
+
+---
+
+# 20. Resource budgeting and compilation-time control
+
+TAIE is one optional phase.
+
+Its total computational cost must be controlled by a shared budget.
+
+## 20.1 Budget categories
+
+The engine must account for:
+
+| Resource | Description |
+|---|---|
+| Analysis steps | Total abstract execution work |
+| State updates | Changes to program-point states |
+| Domain operations | Abstract arithmetic, memory, and relational operations |
+| Relational constraints | Stored and processed constraints |
+| Memory objects | Abstract objects and summary objects |
+| Path partitions | Simultaneously retained partitions |
+| Function summaries | Stored context-sensitive summaries |
+| Fixed-point iterations | Loop and recursive-summary iterations |
+| Analysis memory | Peak temporary and retained memory |
+| Cache operations | Summary lookup and update work |
+
+## 20.2 One global budget
+
+TAIE must maintain one shared budget for the analysis invocation.
+
+Subcomponents may receive internal allocations from this budget, but their total consumption must remain bounded by the invocation budget.
+
+## 20.3 Budget exhaustion
+
+When the budget is exhausted:
+
+1. The engine stops the affected analysis work.
+2. Previously established sound facts remain valid.
+3. Unfinished properties become unknown.
+4. The report identifies the limiting resource.
+5. The compiler follows the configured analysis failure policy.
+
+The engine MUST NOT continue with fabricated bounds or incomplete summaries presented as complete.
+
+## 20.4 Determinism
+
+Given identical source, compiler configuration, target configuration, analysis settings, and inputs, the analysis should produce equivalent results.
+
+Worklist ordering and state scheduling should be deterministic wherever practical.
+
+## 20.5 Compilation cost
+
+The implementation should optimize:
+
+- Cheap transfer functions.
+- Compact state representations.
+- Summary reuse.
+- Selective relational operations.
+- Dependency-driven reductions.
+- Sparse memory tracking.
+- Efficient widening.
+
+No domain is permitted to create an independent full analysis pipeline.
+
+---
+
+# 21. Interprocedural summary caching
+
+Function summaries should be reusable across compilation units where the available semantic information permits it.
+
+## 21.1 Cache identity
+
+A summary cache key must account for all inputs that can affect the summary.
+
+These include:
+
+- Function body identity.
+- Function signature.
+- Relevant types.
+- Relevant contracts.
+- Effects.
+- Ownership assumptions.
+- Callee summary identities.
+- Target configuration.
+- Analysis settings.
+- Language specification revision.
+- Compiler analysis implementation version.
+
+## 21.2 Invalidation
+
+A change to a dependency must invalidate affected summaries.
+
+The invalidation system should avoid invalidating unrelated functions.
+
+## 21.3 Summary serialization
+
+If summaries are persisted, their serialized format must be versioned.
+
+The compiler must validate summary integrity before reuse.
+
+Stale or incompatible summaries must not be trusted.
+
+## 21.4 Separate compilation
+
+A separately compiled module may export an abstract summary alongside its ABI information when the format and trust requirements permit.
+
+The summary must be distinguishable from a formally verified contract.
+
+A summary generated by an untrusted or incompatible compiler cannot automatically establish a safety proof.
+
+---
+
+# 22. Results and diagnostics
+
+TAIE must use an explicit result classification.
+
+## 22.1 Result categories
+
+| Status | Meaning |
+|---|---|
+| `Proven` | The property holds for every concrete state represented by the sound analysis |
+| `DefiniteViolation` | A reachable violating condition is established with sufficient evidence |
+| `PotentialViolation` | A violating state is included in the approximation, but concrete reachability is not established |
+| `Unknown` | The analyzer cannot establish either safety or a violation |
+| `BudgetExhausted` | The relevant analysis could not complete within its budget |
+
+## 22.2 Proof conditions
+
+Let:
+
+\[
+Reach^\#
+\]
+
+represent the abstract overapproximation of reachable states.
+
+Let:
+
+\[
+Bad
+\]
+
+represent the concrete states violating a property.
+
+TAIE may prove the property when:
+
+\[
+\gamma(Reach^\#) \cap Bad = \varnothing
+\]
+
+An abstract state that intersects `Bad` is not automatically a definite violation.
+
+It may be an unreachable state included because of approximation.
+
+## 22.3 Diagnostic content
+
+A finding should include:
+
+- Stable diagnostic identifier.
+- Property being analyzed.
+- Result category.
+- Source location.
+- Abstract state information.
+- Relevant branch conditions.
+- Relevant function summaries.
+- Assumptions.
+- Precision limitations.
+- Resource-limit information, where applicable.
+
+## 22.4 Example: proven bounds
+
+```text
+TAIE-BOUNDS-001
+
+Function: read_element
+Property: Indexed access is in bounds
+
+Status: PROVEN
+
+Established conditions:
+    index >= 0
+    index < buffer.length
+
+Analysis:
+    Relational interval refinement
+
+Assumptions:
+    Buffer validity established by function contract
+```
+
+## 22.5 Example: potential use-after-free
+
+```text
+TAIE-MEMORY-003
+
+Function: update_descriptor
+Property: Pointer refers to a live allocation
+
+Status: POTENTIAL VIOLATION
+
+Reason:
+    Pointer may refer to allocation_12 after deallocation.
+
+Analysis limitation:
+    Allocation identity merged at an earlier program point.
+```
+
+## 22.6 Example: unknown resource bound
+
+```text
+TAIE-RESOURCE-002
+
+Function: allocate_entries
+Property: Maximum allocation size
+
+Status: UNKNOWN
+
+Reason:
+    Allocation occurs in a loop without an established iteration bound.
+```
+
+## 22.7 Conditional proofs
+
+A proven result may depend on explicit assumptions.
+
+For example:
+
+```text
+Property: Buffer access is in bounds.
+Status: PROVEN
+Assumption: buffer.length <= MAX_BUFFER_SIZE
+```
+
+The report must identify the assumption.
+
+It must not present a conditional proof as an unconditional guarantee.
+
+---
+
+# 23. Interaction with existing specifications
+
+TAIE integrates with previous Tether specifications without replacing their responsibilities.
+
+| Specification | TAIE integration |
+|---|---|
+| TTH-003 | Reuses type and representation information |
+| TTH-004 | Consumes ownership and borrowing facts |
+| TTH-005 | Analyzes memory, provenance, pointers, and allocation state |
+| TTH-006 | Uses contracts and contributes abstract proof results |
+| TTH-007 | Uses effects and execution-context constraints |
+| TTH-008 | Analyzes selected synchronization and concurrency properties |
+| TTH-009 | Analyzes error and panic paths |
+| TTH-010 | Provides additional analysis of unsafe operations |
+| TTH-011 | Uses foreign function contracts |
+| TTH-012 | Uses foreign interoperability contracts |
+| TTH-016 | Reuses control-flow and expression semantics |
+| TTH-017 | Analyzes supported compile-time programs |
+| TTH-018 | Uses runtime service and resource contracts |
+| TTH-019 | Establishes TAIE soundness and implementation verification |
+| TTH-020 | Uses ABI contracts and binary interface metadata |
+
+## 23.1 No replacement of mandatory analyses
+
+TAIE must not replace:
+
+- Type checking.
+- Ownership checking.
+- Lifetime checking.
+- Effect checking.
+- Required memory-safety enforcement.
+- Required atomic-order validation.
+- ABI validation.
+
+It augments these systems.
+
+## 23.2 No competing optimizer
+
+TAIE must not rewrite the program for performance purposes.
+
+Its internal propagation and reduction operations exist solely to establish properties about program behavior.
+
+LLVM remains responsible for backend optimization.
+
+## 23.3 No second analyzer
+
+Individual domains must not independently create their own full function-analysis pipelines.
+
+They operate through the shared abstract-state and scheduling architecture.
+
+---
+
+# 24. Verification of TAIE itself
+
+TAIE is safety-relevant compiler infrastructure.
+
+Its implementation must have its own correctness requirements.
+
+## 24.1 Domain verification
+
+Every domain must have evidence for:
+
+- Correct bottom and top.
+- Correct ordering.
+- Correct join.
+- Correct transfer functions.
+- Correct widening.
+- Correct reduction.
+- Correct treatment of unsupported inputs.
+
+## 24.2 Transfer-function soundness
+
+Every instruction transfer must be validated against its concrete semantics.
+
+For a concrete instruction operation \(F\) and abstract transfer \(\widehat{F}\):
+
+\[
+F(\gamma(\widehat{\sigma}))
+\subseteq
+\gamma(\widehat{F}(\widehat{\sigma}))
+\]
+
+This requirement applies to every supported operation.
+
+## 24.3 Exhaustive small-state testing
+
+Where practical, generate small programs with bounded integer widths and memory.
+
+Enumerate all permitted concrete inputs and compare their results with the abstract state.
+
+Every concrete result must be included.
+
+This is especially valuable for:
+
+- Integer arithmetic.
+- Shifts.
+- Comparisons.
+- Conversions.
+- Pointer offsets.
+- Array indexing.
+- Initialization.
+- Allocation and deallocation.
+
+## 24.4 Differential testing
+
+TAIE should be compared against independent concrete execution models for small supported program subsets.
+
+A disagreement where a concrete behavior is absent from the abstract approximation is a soundness defect.
+
+## 24.5 Lattice testing
+
+Property-based tests must validate:
+
+- Ordering reflexivity.
+- Ordering transitivity.
+- Join upper-bound properties.
+- Join commutativity.
+- Join associativity.
+- Join idempotence.
+- Widening upper-bound properties.
+- Reduction soundness.
+
+## 24.6 Fixed-point testing
+
+Tests must validate:
+
+- Convergence.
+- Correct loop invariants.
+- Recursive-summary convergence.
+- Deterministic widening.
+- Budget exhaustion handling.
+- Sound incomplete results.
+
+## 24.7 Formal proof strategy
+
+Critical abstract-domain operations SHOULD receive mechanically checked correctness proofs where practical.
+
+The complete implementation must be assessed against the domain contracts.
+
+Formal proofs of mathematical models must not automatically be presented as proofs of implementation correspondence.
+
+---
+
+# 25. Performance and scalability requirements
+
+TAIE must support large projects without unbounded analysis cost.
+
+## 25.1 Expected common-case behavior
+
+Ordinary intraprocedural analysis should aim for near-linear behavior in the size of the relevant control-flow graph under bounded-cost domain operations.
+
+The exact complexity depends on the selected abstract domains and their representations.
+
+## 25.2 Expensive operations
+
+The implementation must explicitly control costs associated with:
+
+- Relational closure.
+- Octagon operations.
+- Sparse affine constraints.
+- Pointer target merging.
+- Field-sensitive memory.
+- Path partitioning.
+- Context-sensitive summaries.
+- Recursive fixed-point computation.
+
+## 25.3 Adaptive precision
+
+Precision should be concentrated on variables and program regions relevant to properties being analyzed.
+
+An ordinary local counter should not automatically trigger a costly relational analysis of unrelated variables.
+
+## 25.4 Incremental compilation
+
+Previously validated summaries should be reused where their complete dependency fingerprints match.
+
+Unchanged functions should not require unnecessary full reanalysis.
+
+## 25.5 No performance guarantees without measurement
+
+The implementation must benchmark:
+
+- Analysis time.
+- Peak memory.
+- Abstract-state count.
+- Relational constraint count.
+- Summary count.
+- Fixed-point iterations.
+- Cache effectiveness.
+- Result precision.
+
+Claims about compilation overhead must be supported by measurements.
+
+---
+
+# 26. Implementation strategy
+
+The engine should be implemented incrementally without changing its unified architecture.
+
+These are internal development milestones, not separate compiler analysis phases.
+
+## Stage 1: Abstract-state framework
+
+Implement:
+
+- Abstract lattice interfaces.
+- Bottom and top.
+- Ordering.
+- Join.
+- Worklist.
+- Basic transfer semantics.
+- Analysis budgets.
+- Result classification.
+
+## Stage 2: Numeric abstraction
+
+Implement:
+
+- Fixed-width integer intervals.
+- Congruences.
+- Known bits.
+- Small finite value sets.
+- Arithmetic transfer functions.
+- Comparison refinement.
+
+## Stage 3: Relational abstraction
+
+Implement:
+
+- Difference-bound constraints.
+- Octagon constraints.
+- Sparse affine relationships.
+- Branch refinement.
+- Relational reduction.
+
+## Stage 4: Memory abstraction
+
+Implement:
+
+- Abstract memory objects.
+- Allocation-site identities.
+- Pointer targets.
+- Nullness.
+- Offsets.
+- Extents.
+- Alignment.
+- Provenance.
+- Memory permissions.
+- Strong and weak updates.
+
+## Stage 5: Initialization and resource abstraction
+
+Implement:
+
+- Field-sensitive initialization.
+- Object-state transitions.
+- Allocation state.
+- Deallocation.
+- Resource quantities.
+- Capacity checks.
+- Stack-bound foundations.
+
+## Stage 6: Interprocedural abstraction
+
+Implement:
+
+- Function summaries.
+- Direct call propagation.
+- Indirect call approximation.
+- Call graph SCCs.
+- Recursive fixed points.
+- Context-sensitive specialization.
+- Summary caching.
+
+## Stage 7: Precision management
+
+Implement:
+
+- Bounded trace partitioning.
+- Selective relational tracking.
+- Widening thresholds.
+- Narrowing.
+- Conservative domain degradation.
+
+## Stage 8: Execution and protocol abstraction
+
+Implement:
+
+- Lock states.
+- Lock-order relationships.
+- Execution-context state.
+- Selected protocol states.
+- Task and resource transitions.
+
+## Stage 9: Incrementality and qualification
+
+Implement:
+
+- Complete summary fingerprints.
+- Cache validation.
+- Deterministic analysis scheduling.
+- Soundness regression suites.
+- Performance qualification.
+- Formal domain validation.
+
+The engine should not be considered ready for safety-related proof reporting until its soundness properties have been validated.
+
+---
+
+# 27. Required invariants
+
+| ID | Invariant |
+|---|---|
+| TTH-021-INV-001 | TAIE is one integrated abstract interpretation engine |
+| TTH-021-INV-002 | TAIE is one optional compiler analysis phase |
+| TTH-021-INV-003 | TAIE does not replace mandatory Tether safety checks |
+| TTH-021-INV-004 | TAIE does not implement a competing optimization framework |
+| TTH-021-INV-005 | Abstract states conservatively represent possible concrete states |
+| TTH-021-INV-006 | Every abstract transfer function is sound |
+| TTH-021-INV-007 | Every domain has defined bottom and top elements |
+| TTH-021-INV-008 | Abstract ordering is mathematically valid |
+| TTH-021-INV-009 | Joins preserve all incoming concrete states |
+| TTH-021-INV-010 | Widening preserves sound upper approximations |
+| TTH-021-INV-011 | Narrowing preserves established soundness |
+| TTH-021-INV-012 | Reduction operations cannot remove possible concrete states |
+| TTH-021-INV-013 | All cooperating domains share one abstract execution state |
+| TTH-021-INV-014 | Cross-domain information propagation preserves soundness |
+| TTH-021-INV-015 | Numeric operations follow exact Tether integer semantics |
+| TTH-021-INV-016 | Relational constraints remain bounded |
+| TTH-021-INV-017 | Pointer abstractions preserve provenance uncertainty |
+| TTH-021-INV-018 | Points-to set overflow causes conservative merging |
+| TTH-021-INV-019 | Strong memory updates require a sufficiently unique target |
+| TTH-021-INV-020 | Weak updates preserve every possible destination state |
+| TTH-021-INV-021 | Memory access analysis accounts for lifetime, bounds, alignment, and permissions |
+| TTH-021-INV-022 | Initialization state is tracked independently of ownership state where necessary |
+| TTH-021-INV-023 | Resource escape is not automatically classified as a leak |
+| TTH-021-INV-024 | Unknown external behavior is conservatively represented |
+| TTH-021-INV-025 | Branch refinement preserves all reachable outcomes |
+| TTH-021-INV-026 | Infeasible branches are removed only when bottom is soundly established |
+| TTH-021-INV-027 | Path partition count is bounded |
+| TTH-021-INV-028 | Partition merging preserves all represented behavior |
+| TTH-021-INV-029 | Loop fixed-point computation terminates within configured limits |
+| TTH-021-INV-030 | Recursive function summaries use sound fixed-point computation |
+| TTH-021-INV-031 | Interprocedural summaries identify their assumptions |
+| TTH-021-INV-032 | Context-sensitive specialization is bounded |
+| TTH-021-INV-033 | Unknown call targets are not assumed harmless |
+| TTH-021-INV-034 | Atomic analysis respects TTH-008 semantics |
+| TTH-021-INV-035 | Concurrency findings do not claim unrestricted model-checking guarantees |
+| TTH-021-INV-036 | Compile-time and runtime states remain distinct |
+| TTH-021-INV-037 | All analysis execution is subject to one shared budget |
+| TTH-021-INV-038 | Budget exhaustion cannot produce a false proof |
+| TTH-021-INV-039 | Incomplete analysis results are explicitly identified |
+| TTH-021-INV-040 | Cached summaries are invalidated when relevant inputs change |
+| TTH-021-INV-041 | Analysis results identify assumptions and uncertainty |
+| TTH-021-INV-042 | Proven results satisfy their declared mathematical criteria |
+| TTH-021-INV-043 | Potential violations are distinguishable from definite violations |
+| TTH-021-INV-044 | TAIE's abstract domains are subject to soundness testing |
+| TTH-021-INV-045 | The engine's internal scheduling is deterministic under identical inputs and configuration |
+| TTH-021-INV-046 | TAIE does not mutate program semantics |
+
+---
+
+# 28. Required test suites
+
+## Abstract lattice infrastructure
+
+- TTH-021-TEST-001: Bottom element correctness.
+- TTH-021-TEST-002: Top element correctness.
+- TTH-021-TEST-003: Partial-order reflexivity.
+- TTH-021-TEST-004: Partial-order transitivity.
+- TTH-021-TEST-005: Join upper-bound correctness.
+- TTH-021-TEST-006: Join commutativity.
+- TTH-021-TEST-007: Join associativity.
+- TTH-021-TEST-008: Join idempotence.
+- TTH-021-TEST-009: Widening soundness.
+- TTH-021-TEST-010: Narrowing soundness.
+- TTH-021-TEST-011: Reduction soundness.
+- TTH-021-TEST-012: Abstract-state serialization consistency.
+
+## Numeric and relational domains
+
+- TTH-021-TEST-013: Signed integer interval analysis.
+- TTH-021-TEST-014: Unsigned integer interval analysis.
+- TTH-021-TEST-015: Signed overflow detection.
+- TTH-021-TEST-016: Unsigned checked-overflow detection.
+- TTH-021-TEST-017: Wrapping arithmetic semantics.
+- TTH-021-TEST-018: Saturating arithmetic semantics.
+- TTH-021-TEST-019: Division-by-zero analysis.
+- TTH-021-TEST-020: Invalid shift analysis.
+- TTH-021-TEST-021: Narrowing conversion analysis.
+- TTH-021-TEST-022: Congruence propagation.
+- TTH-021-TEST-023: Known-bit transfer correctness.
+- TTH-021-TEST-024: Finite-value set overflow.
+- TTH-021-TEST-025: Difference-bound constraint propagation.
+- TTH-021-TEST-026: Octagon constraint propagation.
+- TTH-021-TEST-027: Sparse affine relationship propagation.
+- TTH-021-TEST-028: Inconsistent relational state detection.
+- TTH-021-TEST-029: Branch relational refinement.
+- TTH-021-TEST-030: Numeric-domain widening convergence.
+
+## Pointer and memory domains
+
+- TTH-021-TEST-031: Null pointer identification.
+- TTH-021-TEST-032: Non-null pointer refinement.
+- TTH-021-TEST-033: Points-to set propagation.
+- TTH-021-TEST-034: Allocation-site identity.
+- TTH-021-TEST-035: Pointer offset propagation.
+- TTH-021-TEST-036: Pointer bounds analysis.
+- TTH-021-TEST-037: One-past-the-end handling.
+- TTH-021-TEST-038: Pointer provenance preservation.
+- TTH-021-TEST-039: Unknown provenance handling.
+- TTH-021-TEST-040: Pointer alignment analysis.
+- TTH-021-TEST-041: Memory permission analysis.
+- TTH-021-TEST-042: Field-sensitive memory tracking.
+- TTH-021-TEST-043: Array-region memory tracking.
+- TTH-021-TEST-044: Strong update validity.
+- TTH-021-TEST-045: Weak update validity.
+- TTH-021-TEST-046: Points-to set budget exhaustion.
+- TTH-021-TEST-047: Memory object merging soundness.
+- TTH-021-TEST-048: Use-after-free detection.
+- TTH-021-TEST-049: Invalid deallocation detection.
+
+## Initialization and resource domains
+
+- TTH-021-TEST-050: Uninitialized read detection.
+- TTH-021-TEST-051: Definite initialization propagation.
+- TTH-021-TEST-052: Maybe-initialized join.
+- TTH-021-TEST-053: Partial aggregate initialization.
+- TTH-021-TEST-054: Partial array initialization.
+- TTH-021-TEST-055: Move-state propagation.
+- TTH-021-TEST-056: Destruction-state propagation.
+- TTH-021-TEST-057: Double-destruction detection.
+- TTH-021-TEST-058: Allocation-state propagation.
+- TTH-021-TEST-059: Resource ownership transfer.
+- TTH-021-TEST-060: Resource escape handling.
+- TTH-021-TEST-061: Potential resource leak detection.
+- TTH-021-TEST-062: Allocation upper-bound calculation.
+- TTH-021-TEST-063: Loop allocation analysis.
+- TTH-021-TEST-064: Stack-bound calculation.
+- TTH-021-TEST-065: Recursive stack-bound uncertainty.
+- TTH-021-TEST-066: Fixed-capacity resource analysis.
+
+## Control flow and fixed points
+
+- TTH-021-TEST-067: Conditional branch splitting.
+- TTH-021-TEST-068: Conditional branch refinement.
+- TTH-021-TEST-069: Impossible branch detection.
+- TTH-021-TEST-070: SSA merge propagation.
+- TTH-021-TEST-071: Match-variant refinement.
+- TTH-021-TEST-072: Bounded path partitioning.
+- TTH-021-TEST-073: Partition merging soundness.
+- TTH-021-TEST-074: Loop fixed-point convergence.
+- TTH-021-TEST-075: Widening threshold effectiveness.
+- TTH-021-TEST-076: Narrowing precision recovery.
+- TTH-021-TEST-077: Recursive fixed-point convergence.
+- TTH-021-TEST-078: Budget-limited fixed-point termination.
+
+## Interprocedural and concurrency analysis
+
+- TTH-021-TEST-079: Direct-call summary propagation.
+- TTH-021-TEST-080: Indirect-call summary merging.
+- TTH-021-TEST-081: Unknown external call handling.
+- TTH-021-TEST-082: Recursive call-graph SCC analysis.
+- TTH-021-TEST-083: Context-sensitive summary separation.
+- TTH-021-TEST-084: Context budget exhaustion.
+- TTH-021-TEST-085: Summary cache invalidation.
+- TTH-021-TEST-086: Summary dependency fingerprinting.
+- TTH-021-TEST-087: Must-held lock propagation.
+- TTH-021-TEST-088: May-held lock propagation.
+- TTH-021-TEST-089: Lock-order cycle detection.
+- TTH-021-TEST-090: Execution-context restriction analysis.
+- TTH-021-TEST-091: Task suspension resource tracking.
+- TTH-021-TEST-092: Atomic-state abstraction.
+- TTH-021-TEST-093: DMA ownership protocol tracking.
+
+## Soundness and integration
+
+- TTH-021-TEST-094: Exhaustive small-integer concrete comparison.
+- TTH-021-TEST-095: Exhaustive small-memory concrete comparison.
+- TTH-021-TEST-096: Concrete execution inclusion property.
+- TTH-021-TEST-097: Cross-domain reduction soundness.
+- TTH-021-TEST-098: Unsupported instruction conservative handling.
+- TTH-021-TEST-099: Inline assembly clobber handling.
+- TTH-021-TEST-100: FFI contract handling.
+- TTH-021-TEST-101: Budget-exhaustion result classification.
+- TTH-021-TEST-102: Proven-result soundness.
+- TTH-021-TEST-103: Potential-violation classification.
+- TTH-021-TEST-104: Incremental summary reuse.
+- TTH-021-TEST-105: Deterministic analysis results.
+- TTH-021-TEST-106: Single-phase compiler integration.
+- TTH-021-TEST-107: TAIE-disabled mandatory-safety preservation.
+- TTH-021-TEST-108: Analysis overhead regression benchmark.
+
+---
+
+# 29. Open design questions
+
+The architecture is defined above. The following implementation parameters remain open.
+
+| ID | Question | Why it matters |
+|---|---|---|
+| TTH-021-OQ-001 | What should the maximum number of relational variables per analysis region be? | Controls relational precision and computational cost |
+| TTH-021-OQ-002 | What relational domains must be enabled by default: difference bounds, octagons, or sparse affine constraints? | Determines initial analysis precision |
+| TTH-021-OQ-003 | What is the maximum retained finite-value set size? | Controls value-set growth |
+| TTH-021-OQ-004 | What should the points-to target limit be? | Controls pointer-analysis memory and precision |
+| TTH-021-OQ-005 | How deep should field-sensitive memory tracking extend? | Controls aggregate and array analysis cost |
+| TTH-021-OQ-006 | What should the maximum number of path partitions per program point be? | Controls path sensitivity |
+| TTH-021-OQ-007 | How many specialized call contexts should a function retain? | Controls interprocedural precision |
+| TTH-021-OQ-008 | What should the default relational widening and narrowing budgets be? | Controls convergence and recovered precision |
+| TTH-021-OQ-009 | Which floating-point properties must receive precise analysis in the initial implementation? | Determines floating-point domain complexity |
+| TTH-021-OQ-010 | How much lock and concurrency reasoning must be enabled initially? | Determines concurrency-analysis scope |
+| TTH-021-OQ-011 | Should information-flow labels be incorporated into the unified abstract state initially or deferred? | Determines the initial state-domain inventory |
+| TTH-021-OQ-012 | What global time and memory budgets should the optional analysis receive? | Establishes the permitted compilation overhead |
+| TTH-021-OQ-013 | Should summary artifacts be persisted across independent build invocations? | Affects incremental build performance and trust |
+| TTH-021-OQ-014 | What should the default policy be for potential violations: warning, diagnostic, or compilation failure? | Determines integration with build and verification policy |
+| TTH-021-OQ-015 | Which analysis findings may be used to discharge formal contract obligations automatically? | Establishes the relationship with TTH-006 |
+| TTH-021-OQ-016 | What is the required evidence threshold before a TAIE result may be labeled `Proven` in a qualified release? | Establishes trust requirements |
+
+---
+
+# 30. Completion criteria
+
+TTH-021 cannot be considered implementation-complete until:
+
+1. The abstract-state model is formally defined.
+2. Every implemented domain has valid lattice operations.
+3. All supported transfer functions have soundness evidence.
+4. Reduced-product operations preserve concrete-state inclusion.
+5. Control-flow joins are sound.
+6. Loop analysis converges under configured limits.
+7. Recursive function summaries converge or return a conservative incomplete result.
+8. Pointer and memory state preserve provenance uncertainty.
+9. Resource analysis does not invent finite bounds.
+10. Unsupported instructions conservatively degrade analysis precision.
+11. A single global analysis budget is enforceable.
+12. Incremental summary invalidation is correct.
+13. Proven and uncertain results are distinguishable.
+14. Exhaustive small-state tests validate critical domain operations.
+15. The analyzer is integrated as one optional compiler phase.
+16. Disabling TAIE does not affect mandatory Tether safety guarantees.
+17. Analysis overhead and result precision have been measured on representative systems software.

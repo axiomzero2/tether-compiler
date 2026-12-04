@@ -43,7 +43,7 @@ struct SeedEntry {
 // Canonical vocabulary in names.hpp declaration order; ids 130..132 (attributes)
 // are intentionally absent because the parser maps attribute text directly to
 // those constants. Duplicate spellings collapse to their first id and the slot
-// receives a placeholder, so user text always interns at 256 and above.
+// receives a reserved slot, so user text always interns at 256 and above.
 constexpr SeedEntry k_seed_entries[] = {
     {builtin::kTypeU8, "u8"}, {builtin::kTypeU16, "u16"}, {builtin::kTypeU32, "u32"},
     {builtin::kTypeU64, "u64"}, {builtin::kTypeUsize, "usize"}, {builtin::kTypeI8, "i8"},

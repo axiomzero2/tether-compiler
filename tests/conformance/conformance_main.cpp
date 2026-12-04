@@ -19,8 +19,8 @@
 #include "tether/core/diag_sink.hpp"
 #include "tether/driver/driver.hpp"
 
-#ifndef TETHER_GOLDEN_FIXTURE_DIR
-#define TETHER_GOLDEN_FIXTURE_DIR "tests/golden/fixtures"
+#ifndef CEP_GOLDEN_FIXTURE_DIR
+#define CEP_GOLDEN_FIXTURE_DIR "tests/golden/fixtures"
 #endif
 
 namespace {
@@ -96,12 +96,12 @@ auto assert_rejected_with(std::string_view source, DiagId expected) -> void {
 // CEP:WHY: the golden row must compile the on-disk artifact itself, not an in-memory copy, so fixture and test stay in sync.
 // CEP:STATUS: complete
 // CEP:FAILURE: aborts when the fixture file is missing or empty.
-// CEP:ASSUMES: TETHER_GOLDEN_FIXTURE_DIR names the fixtures directory at build time.
+// CEP:ASSUMES: CEP_GOLDEN_FIXTURE_DIR names the fixtures directory at build time.
 // CEP:COST: one file read.
 // CEP:EVIDENCE: golden accept row of this suite.
 // CEP:ID: TEST-401
 auto read_golden_fixture() -> std::string {
-    const std::string path = std::string{TETHER_GOLDEN_FIXTURE_DIR} + "/"
+    const std::string path = std::string{CEP_GOLDEN_FIXTURE_DIR} + "/"
         + std::string{kGoldenFixtureName};
     std::FILE* in = std::fopen(path.c_str(), "rb");
     assert(in != nullptr);

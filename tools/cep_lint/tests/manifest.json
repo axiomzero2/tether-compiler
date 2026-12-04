@@ -1,0 +1,372 @@
+{
+  "scenarios": [
+    {
+      "name": "file_header_missing",
+      "rule": "CEP-LINT-FILE-HEADER",
+      "expect_findings": 1,
+      "source": "int not_scanned;\n"
+    },
+    {
+      "name": "file_header_present",
+      "rule": "CEP-LINT-FILE-HEADER",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint main() { return 0; }\n"
+    },
+    {
+      "name": "func_block_missing",
+      "rule": "CEP-LINT-FUNC-BLOCK",
+      "expect_findings": 1,
+      "source": "int twice(int v) {\n    int r = v;\n    r += v;\n    return r;\n}\n"
+    },
+    {
+      "name": "func_block_present",
+      "rule": "CEP-LINT-FUNC-BLOCK",
+      "expect_findings": 0,
+      "source": "// CEP:WHAT: Scenario function.\n// CEP:WHY: Pins the rule under test.\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\nint twice(int v) {\n    int r = v;\n    r += v;\n    return r;\n}\n"
+    },
+    {
+      "name": "status_value_invalid",
+      "rule": "CEP-LINT-STATUS-VALUE",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: bogus\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n"
+    },
+    {
+      "name": "status_value_valid",
+      "rule": "CEP-LINT-STATUS-VALUE",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint main() { return 0; }\n"
+    },
+    {
+      "name": "todo_owner_anonymous",
+      "rule": "CEP-LINT-TODO-OWNER",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n// TODO: fix this later\nint main() { return 0; }\n"
+    },
+    {
+      "name": "todo_owner_sanctioned",
+      "rule": "CEP-LINT-TODO-OWNER",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n// CEP:TODO(maintainer): CEP-012: fix this later\nint main() { return 0; }\n"
+    },
+    {
+      "name": "stub_decl_unowned",
+      "rule": "CEP-LINT-STUB-DECL",
+      "expect_findings": 2,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: stub\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n"
+    },
+    {
+      "name": "stub_decl_owned",
+      "rule": "CEP-LINT-STUB-DECL",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: stub\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n// CEP:OWNER: axiomzero2\n// CEP:TICKET: CEP-001\n"
+    },
+    {
+      "name": "placeholder_comment_plain",
+      "rule": "CEP-LINT-PLACEHOLDER-COMMENT",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n// this is a placeholder body\nint main() { return 0; }\n"
+    },
+    {
+      "name": "placeholder_comment_cep_field",
+      "rule": "CEP-LINT-PLACEHOLDER-COMMENT",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint main() { return 0; }\n"
+    },
+    {
+      "name": "placeholder_text_literal",
+      "rule": "CEP-LINT-PLACEHOLDER-TEXT",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nconst char* msg = \"not implemented here\";\nint main() { return 0; }\n"
+    },
+    {
+      "name": "placeholder_text_clean",
+      "rule": "CEP-LINT-PLACEHOLDER-TEXT",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nconst char* msg = \"shipped behavior\";\nint main() { return 0; }\n"
+    },
+    {
+      "name": "magic_number_bare",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint main() {\n    int width = 42;\n    return width;\n}\n"
+    },
+    {
+      "name": "magic_number_sanctioned",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nconstexpr int k_width = 42;\nint main() { return k_width;\n}\n"
+    },
+    {
+      "name": "macro_prefix_violating",
+      "rule": "CEP-LINT-MACRO-PREFIX",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n#define SCENARIO_VALUE 1\nint main() { return SCENARIO_VALUE;\n}\n"
+    },
+    {
+      "name": "macro_prefix_cep",
+      "rule": "CEP-LINT-MACRO-PREFIX",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n#define CEP_SCENARIO_VALUE 1\nint main() { return CEP_SCENARIO_VALUE;\n}\n"
+    },
+    {
+      "name": "hot_banned_token",
+      "rule": "CEP-LINT-HOT-BANNED",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CEP-0\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nstd::vector<int> items;\nint run() {\n    int total = 0;\n    total += 1;\n    return total;\n}\n"
+    },
+    {
+      "name": "hot_banned_clean",
+      "rule": "CEP-LINT-HOT-BANNED",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CEP-0\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint run() {\n    int total = 0;\n    total += 1;\n    return total;\n}\n"
+    },
+    {
+      "name": "stub_body_unsanctioned",
+      "rule": "CEP-LINT-STUB-BODY",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint pending(int v) {\n}\n"
+    },
+    {
+      "name": "stub_body_sanctioned",
+      "rule": "CEP-LINT-STUB-BODY",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: stub\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n// CEP:OWNER: axiomzero2\n// CEP:TICKET: CEP-001\nint pending(int v) {\n}\n"
+    },
+    {
+      "name": "empty_catch_handler",
+      "rule": "CEP-LINT-EMPTY-CATCH",
+      "expect_findings": 1,
+      "source": "int guard(int v) {\n    try {\n        v += 1;\n    } catch (...) {}\n    return v;\n}\n"
+    },
+    {
+      "name": "empty_catch_full",
+      "rule": "CEP-LINT-EMPTY-CATCH",
+      "expect_findings": 0,
+      "source": "int guard(int v) {\n    try {\n        v += 1;\n    } catch (...) { v = 0; }\n    return v;\n}\n"
+    },
+    {
+      "name": "empty_branch_body",
+      "rule": "CEP-LINT-EMPTY-BRANCH",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint pick(int v) {\n    if (v > 0) {}\n    return v;\n}\n"
+    },
+    {
+      "name": "empty_branch_full",
+      "rule": "CEP-LINT-EMPTY-BRANCH",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint pick(int v) {\n    if (v > 0) { v = 0; }\n    return v;\n}\n"
+    },
+    {
+      "name": "constant_return_body",
+      "rule": "CEP-LINT-CONSTANT-RETURN",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nbool flag(int v) {\n    return true;\n}\n"
+    },
+    {
+      "name": "constant_return_value",
+      "rule": "CEP-LINT-CONSTANT-RETURN",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nbool flag(int v) {\n    return v > 0;\n}\n"
+    },
+    {
+      "name": "naming_type_violating",
+      "rule": "CEP-LINT-NAMING-TYPE",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nstruct bad_name {\n    int field;\n};\nint main() { return 0; }\n"
+    },
+    {
+      "name": "naming_type_pascal",
+      "rule": "CEP-LINT-NAMING-TYPE",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nstruct GoodName {\n    int field;\n};\nint main() { return 0; }\n"
+    },
+    {
+      "name": "naming_func_violating",
+      "rule": "CEP-LINT-NAMING-FUNC",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint BadName(int v) {\n    return v;\n}\n"
+    },
+    {
+      "name": "naming_func_snake",
+      "rule": "CEP-LINT-NAMING-FUNC",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint snake_name(int v) {\n    return v;\n}\n"
+    },
+    {
+      "name": "commented_code_line",
+      "rule": "CEP-LINT-COMMENTED-CODE",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n// return total;\nint main() { return 0; }\n"
+    },
+    {
+      "name": "commented_prose",
+      "rule": "CEP-LINT-COMMENTED-CODE",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n// describes returning control to the caller\nint main() { return 0; }\n"
+    },
+    {
+      "name": "atomic_file_over_limit",
+      "rule": "CEP-LINT-ATOMIC-FILE",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CEP-0\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n// padding line 0\n// padding line 1\n// padding line 2\n// padding line 3\n// padding line 4\n// padding line 5\n// padding line 6\n// padding line 7\n// padding line 8\n// padding line 9\n// padding line 10\n// padding line 11\n// padding line 12\n// padding line 13\n// padding line 14\n// padding line 15\n// padding line 16\n// padding line 17\n// padding line 18\n// padding line 19\n// padding line 20\n// padding line 21\n// padding line 22\n// padding line 23\n// padding line 24\n// padding line 25\n// padding line 26\n// padding line 27\n// padding line 28\n// padding line 29\n// padding line 30\n// padding line 31\n// padding line 32\n// padding line 33\n// padding line 34\n// padding line 35\n// padding line 36\n// padding line 37\n// padding line 38\n// padding line 39\n// padding line 40\n// padding line 41\n// padding line 42\n// padding line 43\n// padding line 44\n// padding line 45\n// padding line 46\n// padding line 47\n// padding line 48\n// padding line 49\n// padding line 50\n// padding line 51\n// padding line 52\n// padding line 53\n// padding line 54\n// padding line 55\n// padding line 56\n// padding line 57\n// padding line 58\n// padding line 59\n// padding line 60\n// padding line 61\n// padding line 62\n// padding line 63\n// padding line 64\n// padding line 65\n// padding line 66\n// padding line 67\n// padding line 68\n// padding line 69\n// padding line 70\n// padding line 71\n// padding line 72\n// padding line 73\n// padding line 74\n// padding line 75\n// padding line 76\n// padding line 77\n// padding line 78\n// padding line 79\n// padding line 80\n// padding line 81\n// padding line 82\n// padding line 83\n// padding line 84\n// padding line 85\n// padding line 86\n// padding line 87\n// padding line 88\n// padding line 89\n// padding line 90\n// padding line 91\n// padding line 92\n// padding line 93\n// padding line 94\n// padding line 95\n// padding line 96\n// padding line 97\n// padding line 98\n// padding line 99\n// padding line 100\n// padding line 101\n// padding line 102\n// padding line 103\n// padding line 104\n// padding line 105\n// padding line 106\n// padding line 107\n// padding line 108\n// padding line 109\n// padding line 110\n// padding line 111\n// padding line 112\n// padding line 113\n// padding line 114\n// padding line 115\n// padding line 116\n// padding line 117\n// padding line 118\n// padding line 119\n// padding line 120\n// padding line 121\n// padding line 122\n// padding line 123\n// padding line 124\n// padding line 125\n// padding line 126\n// padding line 127\n// padding line 128\n// padding line 129\n// padding line 130\n// padding line 131\n// padding line 132\n// padding line 133\n// padding line 134\n// padding line 135\n// padding line 136\n// padding line 137\n// padding line 138\n// padding line 139\n// padding line 140\n// padding line 141\n// padding line 142\n// padding line 143\n// padding line 144\n// padding line 145\n// padding line 146\n// padding line 147\n// padding line 148\n// padding line 149\n// padding line 150\n// padding line 151\n// padding line 152\n// padding line 153\n// padding line 154\n// padding line 155\n// padding line 156\n// padding line 157\n// padding line 158\n// padding line 159\n// padding line 160\n// padding line 161\n// padding line 162\n// padding line 163\n// padding line 164\n// padding line 165\n// padding line 166\n// padding line 167\n// padding line 168\n// padding line 169\n// padding line 170\n// padding line 171\n// padding line 172\n// padding line 173\n// padding line 174\n// padding line 175\n// padding line 176\n// padding line 177\n// padding line 178\n// padding line 179\n// padding line 180\n// padding line 181\n// padding line 182\n// padding line 183\n// padding line 184\n// padding line 185\n// padding line 186\n// padding line 187\n// padding line 188\n// padding line 189\n// padding line 190\n// padding line 191\n// padding line 192\n// padding line 193\n// padding line 194\n// padding line 195\n// padding line 196\n// padding line 197\n// padding line 198\n// padding line 199\n// padding line 200\n// padding line 201\n// padding line 202\n// padding line 203\n// padding line 204\n// padding line 205\n// padding line 206\n// padding line 207\n// padding line 208\n// padding line 209\n// padding line 210\n// padding line 211\n// padding line 212\n// padding line 213\n// padding line 214\n// padding line 215\n// padding line 216\n// padding line 217\n// padding line 218\n// padding line 219\n// padding line 220\n// padding line 221\n// padding line 222\n// padding line 223\n// padding line 224\n// padding line 225\n// padding line 226\n// padding line 227\n// padding line 228\n// padding line 229\n// padding line 230\n// padding line 231\n// padding line 232\n// padding line 233\n// padding line 234\n// padding line 235\n// padding line 236\n// padding line 237\n// padding line 238\n// padding line 239\n// padding line 240\n// padding line 241\n// padding line 242\n// padding line 243\n// padding line 244\n// padding line 245\n// padding line 246\n// padding line 247\n// padding line 248\n// padding line 249\n// padding line 250\n// padding line 251\n// padding line 252\n// padding line 253\n// padding line 254\n// padding line 255\n// padding line 256\n// padding line 257\n// padding line 258\n// padding line 259\n// padding line 260\n// padding line 261\n// padding line 262\n// padding line 263\n// padding line 264\n// padding line 265\n// padding line 266\n// padding line 267\n// padding line 268\n// padding line 269\n// padding line 270\n// padding line 271\n// padding line 272\n// padding line 273\n// padding line 274\n// padding line 275\n// padding line 276\n// padding line 277\n// padding line 278\n// padding line 279\n// padding line 280\n// padding line 281\n// padding line 282\n// padding line 283\n// padding line 284\n// padding line 285\n// padding line 286\n// padding line 287\n// padding line 288\n// padding line 289\n// padding line 290\n// padding line 291\n// padding line 292\n// padding line 293\n// padding line 294\n// padding line 295\n// padding line 296\n// padding line 297\n// padding line 298\n// padding line 299\n// padding line 300\n// padding line 301\n// padding line 302\n// padding line 303\n// padding line 304\n// padding line 305\n// padding line 306\n// padding line 307\n// padding line 308\n// padding line 309\n// padding line 310\n// padding line 311\n// padding line 312\n// padding line 313\n// padding line 314\n// padding line 315\n// padding line 316\n// padding line 317\n// padding line 318\n// padding line 319\n// padding line 320\n// padding line 321\n// padding line 322\n// padding line 323\n// padding line 324\n// padding line 325\n// padding line 326\n// padding line 327\n// padding line 328\n// padding line 329\n// padding line 330\n// padding line 331\n// padding line 332\n// padding line 333\n// padding line 334\n// padding line 335\n// padding line 336\n// padding line 337\n// padding line 338\n// padding line 339\n// padding line 340\n// padding line 341\n// padding line 342\n// padding line 343\n// padding line 344\n// padding line 345\n// padding line 346\n// padding line 347\n// padding line 348\n// padding line 349\n// padding line 350\n// padding line 351\n// padding line 352\n// padding line 353\n// padding line 354\n// padding line 355\n// padding line 356\n// padding line 357\n// padding line 358\n// padding line 359\n// padding line 360\n// padding line 361\n// padding line 362\n// padding line 363\n// padding line 364\n// padding line 365\n// padding line 366\n// padding line 367\n// padding line 368\n// padding line 369\n// padding line 370\n// padding line 371\n// padding line 372\n// padding line 373\n// padding line 374\n// padding line 375\n// padding line 376\n// padding line 377\n// padding line 378\n// padding line 379\n// padding line 380\n// padding line 381\n// padding line 382\n// padding line 383\n// padding line 384\n// padding line 385\n// padding line 386\n// padding line 387\n// padding line 388\n// padding line 389\n// padding line 390\n// padding line 391\n// padding line 392\n// padding line 393\n// padding line 394\n// padding line 395\n// padding line 396\n// padding line 397\n// padding line 398\n// padding line 399\n// padding line 400\n// padding line 401\n// padding line 402\n// padding line 403\n// padding line 404\n// padding line 405\n// padding line 406\n// padding line 407\n// padding line 408\n// padding line 409\n"
+    },
+    {
+      "name": "atomic_file_within_limit",
+      "rule": "CEP-LINT-ATOMIC-FILE",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CEP-0\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n// padding line 0\n// padding line 1\n// padding line 2\n// padding line 3\n// padding line 4\n// padding line 5\n// padding line 6\n// padding line 7\n// padding line 8\n// padding line 9\n// padding line 10\n// padding line 11\n// padding line 12\n// padding line 13\n// padding line 14\n// padding line 15\n// padding line 16\n// padding line 17\n// padding line 18\n// padding line 19\n// padding line 20\n// padding line 21\n// padding line 22\n// padding line 23\n// padding line 24\n// padding line 25\n// padding line 26\n// padding line 27\n// padding line 28\n// padding line 29\n// padding line 30\n// padding line 31\n// padding line 32\n// padding line 33\n// padding line 34\n// padding line 35\n// padding line 36\n// padding line 37\n// padding line 38\n// padding line 39\n// padding line 40\n// padding line 41\n// padding line 42\n// padding line 43\n// padding line 44\n// padding line 45\n// padding line 46\n// padding line 47\n// padding line 48\n// padding line 49\n// padding line 50\n// padding line 51\n// padding line 52\n// padding line 53\n// padding line 54\n// padding line 55\n// padding line 56\n// padding line 57\n// padding line 58\n// padding line 59\n// padding line 60\n// padding line 61\n// padding line 62\n// padding line 63\n// padding line 64\n// padding line 65\n// padding line 66\n// padding line 67\n// padding line 68\n// padding line 69\n// padding line 70\n// padding line 71\n// padding line 72\n// padding line 73\n// padding line 74\n// padding line 75\n// padding line 76\n// padding line 77\n// padding line 78\n// padding line 79\n// padding line 80\n// padding line 81\n// padding line 82\n// padding line 83\n// padding line 84\n// padding line 85\n// padding line 86\n// padding line 87\n// padding line 88\n// padding line 89\n// padding line 90\n// padding line 91\n// padding line 92\n// padding line 93\n// padding line 94\n// padding line 95\n// padding line 96\n// padding line 97\n// padding line 98\n// padding line 99\n// padding line 100\n// padding line 101\n// padding line 102\n// padding line 103\n// padding line 104\n// padding line 105\n// padding line 106\n// padding line 107\n// padding line 108\n// padding line 109\n// padding line 110\n// padding line 111\n// padding line 112\n// padding line 113\n// padding line 114\n// padding line 115\n// padding line 116\n// padding line 117\n// padding line 118\n// padding line 119\n// padding line 120\n// padding line 121\n// padding line 122\n// padding line 123\n// padding line 124\n// padding line 125\n// padding line 126\n// padding line 127\n// padding line 128\n// padding line 129\n// padding line 130\n// padding line 131\n// padding line 132\n// padding line 133\n// padding line 134\n// padding line 135\n// padding line 136\n// padding line 137\n// padding line 138\n// padding line 139\n// padding line 140\n// padding line 141\n// padding line 142\n// padding line 143\n// padding line 144\n// padding line 145\n// padding line 146\n// padding line 147\n// padding line 148\n// padding line 149\n// padding line 150\n// padding line 151\n// padding line 152\n// padding line 153\n// padding line 154\n// padding line 155\n// padding line 156\n// padding line 157\n// padding line 158\n// padding line 159\n// padding line 160\n// padding line 161\n// padding line 162\n// padding line 163\n// padding line 164\n// padding line 165\n// padding line 166\n// padding line 167\n// padding line 168\n// padding line 169\n// padding line 170\n// padding line 171\n// padding line 172\n// padding line 173\n// padding line 174\n// padding line 175\n// padding line 176\n// padding line 177\n// padding line 178\n// padding line 179\n// padding line 180\n// padding line 181\n// padding line 182\n// padding line 183\n// padding line 184\n// padding line 185\n// padding line 186\n// padding line 187\n// padding line 188\n// padding line 189\n// padding line 190\n// padding line 191\n// padding line 192\n// padding line 193\n// padding line 194\n// padding line 195\n// padding line 196\n// padding line 197\n// padding line 198\n// padding line 199\n// padding line 200\n// padding line 201\n// padding line 202\n// padding line 203\n// padding line 204\n// padding line 205\n// padding line 206\n// padding line 207\n// padding line 208\n// padding line 209\n// padding line 210\n// padding line 211\n// padding line 212\n// padding line 213\n// padding line 214\n// padding line 215\n// padding line 216\n// padding line 217\n// padding line 218\n// padding line 219\n// padding line 220\n// padding line 221\n// padding line 222\n// padding line 223\n// padding line 224\n// padding line 225\n// padding line 226\n// padding line 227\n// padding line 228\n// padding line 229\n// padding line 230\n// padding line 231\n// padding line 232\n// padding line 233\n// padding line 234\n// padding line 235\n// padding line 236\n// padding line 237\n// padding line 238\n// padding line 239\n// padding line 240\n// padding line 241\n// padding line 242\n// padding line 243\n// padding line 244\n// padding line 245\n// padding line 246\n// padding line 247\n// padding line 248\n// padding line 249\n// padding line 250\n// padding line 251\n// padding line 252\n// padding line 253\n// padding line 254\n// padding line 255\n// padding line 256\n// padding line 257\n// padding line 258\n// padding line 259\n// padding line 260\n// padding line 261\n// padding line 262\n// padding line 263\n// padding line 264\n// padding line 265\n// padding line 266\n// padding line 267\n// padding line 268\n// padding line 269\n// padding line 270\n// padding line 271\n// padding line 272\n// padding line 273\n// padding line 274\n// padding line 275\n// padding line 276\n// padding line 277\n// padding line 278\n// padding line 279\n// padding line 280\n// padding line 281\n// padding line 282\n// padding line 283\n// padding line 284\n// padding line 285\n// padding line 286\n// padding line 287\n// padding line 288\n// padding line 289\n// padding line 290\n// padding line 291\n// padding line 292\n// padding line 293\n// padding line 294\n// padding line 295\n// padding line 296\n// padding line 297\n// padding line 298\n// padding line 299\n// padding line 300\n// padding line 301\n// padding line 302\n// padding line 303\n// padding line 304\n// padding line 305\n// padding line 306\n// padding line 307\n// padding line 308\n// padding line 309\n// padding line 310\n// padding line 311\n// padding line 312\n// padding line 313\n// padding line 314\n// padding line 315\n// padding line 316\n// padding line 317\n// padding line 318\n// padding line 319\n// padding line 320\n// padding line 321\n// padding line 322\n// padding line 323\n// padding line 324\n// padding line 325\n// padding line 326\n// padding line 327\n// padding line 328\n// padding line 329\n// padding line 330\n// padding line 331\n// padding line 332\n// padding line 333\n// padding line 334\n// padding line 335\n// padding line 336\n// padding line 337\n// padding line 338\n// padding line 339\n// padding line 340\n// padding line 341\n// padding line 342\n// padding line 343\n// padding line 344\n// padding line 345\n// padding line 346\n// padding line 347\n// padding line 348\n// padding line 349\n// padding line 350\n// padding line 351\n// padding line 352\n// padding line 353\n// padding line 354\n// padding line 355\n// padding line 356\n// padding line 357\n// padding line 358\n// padding line 359\n// padding line 360\n// padding line 361\n// padding line 362\n// padding line 363\n// padding line 364\n// padding line 365\n// padding line 366\n// padding line 367\n// padding line 368\n// padding line 369\n// padding line 370\n// padding line 371\n// padding line 372\n// padding line 373\n// padding line 374\n// padding line 375\n// padding line 376\n// padding line 377\n// padding line 378\n// padding line 379\n// padding line 380\n// padding line 381\n// padding line 382\n// padding line 383\n// padding line 384\n// padding line 385\n// padding line 386\n// padding line 387\n// padding line 388\n// padding line 389\n"
+    },
+    {
+      "name": "doc_id_missing",
+      "rule": "CEP-LINT-DOC-ID",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n// CEP:WHAT: Scenario function.\n// CEP:WHY: Pins the rule under test.\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\nint eleven(int v) {\n    int v0 = 0;\n    int v1 = 0;\n    int v2 = 2;\n    int v3 = 2;\n    int v4 = 2;\n    int v5 = 2;\n    int v6 = 2;\n    int v7 = 2;\n    int v8 = 2;\n    int v9 = 2;\n    int v10 = 2;\n    int v11 = 2;\n    return v;\n}\n"
+    },
+    {
+      "name": "doc_id_present",
+      "rule": "CEP-LINT-DOC-ID",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\n// CEP:WHAT: Scenario function.\n// CEP:WHY: Pins the rule under test.\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n// CEP:ID: LEX-a01\nint eleven(int v) {\n    int v0 = 0;\n    int v1 = 0;\n    int v2 = 2;\n    int v3 = 2;\n    int v4 = 2;\n    int v5 = 2;\n    int v6 = 2;\n    int v7 = 2;\n    int v8 = 2;\n    int v9 = 2;\n    int v10 = 2;\n    int v11 = 2;\n    return v;\n}\n"
+    },
+    {
+      "name": "secret_assignment_shape",
+      "rule": "CEP-LINT-SECRET-SCAN",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nconst char* cfg = \"password=hunter2\";\nint main() { return 0; }\n"
+    },
+    {
+      "name": "secret_prose_mention",
+      "rule": "CEP-LINT-SECRET-SCAN",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nconst char* cfg = \"the password policy is documented\";\nint main() { return 0; }\n"
+    },
+    {
+      "name": "unsafe_undocumented",
+      "rule": "CEP-LINT-UNSAFE-DOC",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint call_site(int v) {\n    return probe(unsafe);\n}\n"
+    },
+    {
+      "name": "unsafe_documented",
+      "rule": "CEP-LINT-UNSAFE-DOC",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n// CEP:UNSAFE: guarded hardware window\n\nint call_site(int v) {\n    return probe(unsafe);\n}\n"
+    },
+    {
+      "name": "doc_sync_complete",
+      "rule": "CEP-LINT-DOC-SYNC",
+      "expect_findings": 0,
+      "source": "int main() { return 0; }\n",
+      "extra_files": [
+        {
+          "path": "standards.md",
+          "content": "# 50. Scenario standard\n\nVersion: **0.4**\n\n### Rule CEP-LINT-FILE-HEADER\n### Rule CEP-LINT-FUNC-BLOCK\n### Rule CEP-LINT-STATUS-VALUE\n### Rule CEP-LINT-TODO-OWNER\n### Rule CEP-LINT-STUB-DECL\n### Rule CEP-LINT-PLACEHOLDER-COMMENT\n### Rule CEP-LINT-PLACEHOLDER-TEXT\n### Rule CEP-LINT-MAGIC-NUMBER\n### Rule CEP-LINT-MACRO-PREFIX\n### Rule CEP-LINT-HOT-BANNED\n### Rule CEP-LINT-STUB-BODY\n### Rule CEP-LINT-EMPTY-CATCH\n### Rule CEP-LINT-EMPTY-BRANCH\n### Rule CEP-LINT-CONSTANT-RETURN\n### Rule CEP-LINT-NAMING-TYPE\n### Rule CEP-LINT-NAMING-FUNC\n### Rule CEP-LINT-COMMENTED-CODE\n### Rule CEP-LINT-DOC-SYNC\n### Rule CEP-LINT-ATOMIC-FILE\n### Rule CEP-LINT-DOC-ID\n### Rule CEP-LINT-DOC-FILE\n### Rule CEP-LINT-DOC-TIERS\n### Rule CEP-LINT-DOC-INQUISITION\n### Rule CEP-LINT-SECRET-SCAN\n### Rule CEP-LINT-UNSAFE-DOC\n"
+        }
+      ]
+    },
+    {
+      "name": "doc_sync_missing_rule",
+      "rule": "CEP-LINT-DOC-SYNC",
+      "expect_findings": 1,
+      "source": "int main() { return 0; }\n",
+      "extra_files": [
+        {
+          "path": "standards.md",
+          "content": "# 50. Scenario standard\n\nVersion: **0.4**\n\n### Rule CEP-LINT-FILE-HEADER\n### Rule CEP-LINT-FUNC-BLOCK\n### Rule CEP-LINT-STATUS-VALUE\n### Rule CEP-LINT-TODO-OWNER\n### Rule CEP-LINT-STUB-DECL\n### Rule CEP-LINT-PLACEHOLDER-COMMENT\n### Rule CEP-LINT-PLACEHOLDER-TEXT\n### Rule CEP-LINT-MAGIC-NUMBER\n### Rule CEP-LINT-MACRO-PREFIX\n### Rule CEP-LINT-HOT-BANNED\n### Rule CEP-LINT-STUB-BODY\n### Rule CEP-LINT-EMPTY-CATCH\n### Rule CEP-LINT-EMPTY-BRANCH\n### Rule CEP-LINT-CONSTANT-RETURN\n### Rule CEP-LINT-NAMING-TYPE\n### Rule CEP-LINT-NAMING-FUNC\n### Rule CEP-LINT-COMMENTED-CODE\n### Rule CEP-LINT-DOC-SYNC\n### Rule CEP-LINT-ATOMIC-FILE\n### Rule CEP-LINT-DOC-ID\n### Rule CEP-LINT-DOC-FILE\n### Rule CEP-LINT-DOC-TIERS\n### Rule CEP-LINT-DOC-INQUISITION\n### Rule CEP-LINT-SECRET-SCAN\n"
+        }
+      ]
+    },
+    {
+      "name": "doc_file_consistent",
+      "rule": "CEP-LINT-DOC-FILE",
+      "expect_findings": 0,
+      "source": "int main() { return 0; }\n",
+      "extra_files": [
+        {
+          "path": "docs/registry.json",
+          "content": "{\n  \"entries\": {\n    \"LEX-a01\": { \"file\": \"docs/functions/LEX/LEX-a01.md\" }\n  }\n}\n"
+        },
+        {
+          "path": "docs/functions/LEX/LEX-a01.md",
+          "content": "# LEX-a01\n\n## Tier 1: Beginner\nExplains the function.\n\n## Tier 2: Silicon Reality\nExact cost model with measured counts.\n\n## Silent Failure Checklist\nFallbacks, truncation, wrapping, error codes.\n"
+        }
+      ]
+    },
+    {
+      "name": "doc_file_entry_without_file",
+      "rule": "CEP-LINT-DOC-FILE",
+      "expect_findings": 1,
+      "source": "int main() { return 0; }\n",
+      "extra_files": [
+        {
+          "path": "docs/registry.json",
+          "content": "{\n  \"entries\": {\n    \"LEX-a01\": { \"file\": \"docs/functions/LEX/LEX-a01.md\" }\n  }\n}\n"
+        }
+      ]
+    },
+    {
+      "name": "doc_tiers_missing",
+      "rule": "CEP-LINT-DOC-TIERS",
+      "expect_findings": 1,
+      "source": "int main() { return 0; }\n",
+      "extra_files": [
+        {
+          "path": "docs/registry.json",
+          "content": "{\n  \"entries\": {\n    \"LEX-a02\": { \"file\": \"docs/functions/LEX/LEX-a02.md\" }\n  }\n}\n"
+        },
+        {
+          "path": "docs/functions/LEX/LEX-a02.md",
+          "content": "# LEX-a02\n\nOnly prose.\n"
+        }
+      ]
+    },
+    {
+      "name": "doc_tiers_present",
+      "rule": "CEP-LINT-DOC-TIERS",
+      "expect_findings": 0,
+      "source": "int main() { return 0; }\n",
+      "extra_files": [
+        {
+          "path": "docs/registry.json",
+          "content": "{\n  \"entries\": {\n    \"LEX-a03\": { \"file\": \"docs/functions/LEX/LEX-a03.md\" }\n  }\n}\n"
+        },
+        {
+          "path": "docs/functions/LEX/LEX-a03.md",
+          "content": "# LEX-a01\n\n## Tier 1: Beginner\nExplains the function.\n\n## Tier 2: Silicon Reality\nExact cost model with measured counts.\n\n## Silent Failure Checklist\nFallbacks, truncation, wrapping, error codes.\n"
+        }
+      ]
+    },
+    {
+      "name": "doc_inquisition_missing",
+      "rule": "CEP-LINT-DOC-INQUISITION",
+      "expect_findings": 1,
+      "source": "int main() { return 0; }\n",
+      "extra_files": [
+        {
+          "path": "docs/registry.json",
+          "content": "{\n  \"entries\": {\n    \"LEX-a04\": { \"file\": \"docs/functions/LEX/LEX-a04.md\" }\n  }\n}\n"
+        },
+        {
+          "path": "docs/functions/LEX/LEX-a04.md",
+          "content": "# LEX-a04\n\n## Tier 1: Beginner\nOk.\n\n## Tier 2: Silicon Reality\nOk.\n"
+        }
+      ]
+    },
+    {
+      "name": "doc_inquisition_present",
+      "rule": "CEP-LINT-DOC-INQUISITION",
+      "expect_findings": 0,
+      "source": "int main() { return 0; }\n",
+      "extra_files": [
+        {
+          "path": "docs/registry.json",
+          "content": "{\n  \"entries\": {\n    \"LEX-a05\": { \"file\": \"docs/functions/LEX/LEX-a05.md\" }\n  }\n}\n"
+        },
+        {
+          "path": "docs/functions/LEX/LEX-a05.md",
+          "content": "# LEX-a01\n\n## Tier 1: Beginner\nExplains the function.\n\n## Tier 2: Silicon Reality\nExact cost model with measured counts.\n\n## Silent Failure Checklist\nFallbacks, truncation, wrapping, error codes.\n"
+        }
+      ]
+    }
+  ]
+}

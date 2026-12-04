@@ -619,6 +619,7 @@ bool parse_json_value(Parser& parser, JsonValue& out_value)
 // CEP:ASSUMES: The document is a single JSON value.
 // CEP:COST: Single pass over the input.
 // CEP:EVIDENCE: the self-test materializes and loads every scenario config through this entry point.
+// CEP:ID: LINT-120
 bool parse_json(const std::string& input, const std::string& source_label,
                 JsonValue& out_root, JsonError& out_error)
 {
@@ -678,6 +679,7 @@ const JsonValue* json_find(const JsonValue& value, const std::string& key)
 // CEP:ASSUMES: none
 // CEP:COST: Constant.
 // CEP:EVIDENCE: bootstrap code 5 messages.
+// CEP:ID: LINT-122
 const char* json_type_name(JsonValue::Type type)
 {
     switch (type) {

@@ -4,3 +4,4 @@ build-scratch/
 *.o
 *.d
 compile_commands.json
+tools/cep_lint/build/

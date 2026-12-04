@@ -1,5 +1,6 @@
 // CEP:FILE: hot/parser/parser.cpp
-// CEP:WHAT: Parser core: construction, compilation-unit driver, token plumbing, diagnostics, depth and arena bounds, and boundary recovery.
+// CEP:FILE-PARTNER: hot/parser/parser_decls.cpp, hot/parser/parser_expr.cpp
+// CEP:WHAT: Parser core: construction, compilation-unit driver, token plumbing, diagnostics, depth and arena bounds, and boundary recovery. Declaration and expression grammar live in parser_decls.cpp and parser_expr.cpp.
 // CEP:WHY: TTH-002 section 15 and TTH-017 section 16 require deterministic bounded recursive descent with explicit invalid marking and recovery at statement and item boundaries.
 // CEP:CLASS: CEP-0
 // CEP:STATUS: complete
@@ -17,6 +18,11 @@ namespace tether::parser {
 using namespace tether::ast;
 using namespace tether::lexer;
 using namespace tether::core;
+
+// Defined in hot/parser/parser_decls.cpp; seeds the names.hpp canonical
+// vocabulary into the parser-owned interner before the first token is read.
+auto parser_seed_vocabulary(tether::lexer::Interner& interner, tether::core::BumpArena& arena) noexcept -> void;
+
 namespace {
 
 // CEP:WHAT: Classifies tokens that begin a top-level or nested item.
@@ -77,6 +83,7 @@ Parser::Parser(std::string_view source, tether::core::BumpArena& arena,
     if (!interner_.reserve(arena, tether::core::k_max_interner_entries)) {
         report_capacity();
     }
+    parser_seed_vocabulary(interner_, arena);
     current_ = lexer_.next(arena);
 }
 
@@ -102,6 +109,11 @@ auto Parser::parse_unit() noexcept -> tether::ast::Module* {
         std::uint32_t visibility = k_visibility_private;
         if (current_.kind == TokenKind::keyword_pub) {
             visibility = parse_visibility();
+        }
+        if (current_.kind == TokenKind::at_sign) {
+            emit(DiagId::parse_invalid_attribute, current_);
+            skip_to_recovery_point();
+            continue;
         }
         Node* item = parse_item(attributes, visibility);
         if (item != nullptr) {
@@ -260,47 +272,6 @@ auto Parser::at_end() const noexcept -> bool {
 // CEP:EVIDENCE: effect and contract parsing tests.
 auto Parser::view(std::uint32_t id) const noexcept -> std::string_view {
     return interner_.view(id);
-}
-
-// CEP:WHAT: Interns the '::'-joined text of two ids, preserving full path spellings in one id.
-// CEP:WHY: Paths a::b::c are stored as a single interned spelling because Expr carries one name field.
-// CEP:STATUS: complete
-// CEP:FAILURE: returns the left id when interning fails (arena exhaustion is reported separately).
-// CEP:ASSUMES: each identifier fits k_max_ident_bytes so the 530-byte buffer cannot overflow.
-// CEP:COST: one buffer copy plus one interner insertion per join.
-// CEP:EVIDENCE: path, use, and visibility tests.
-auto Parser::make_joined_id(std::uint32_t left, std::uint32_t right) noexcept -> std::uint32_t {
-    const std::string_view a = interner_.view(left);
-    const std::string_view b = interner_.view(right);
-    char buffer[k_join_buffer_bytes];
-    std::size_t total = 0;
-    std::memcpy(buffer + total, a.data(), a.size());
-    total += a.size();
-    buffer[total] = ':';
-    buffer[total + 1] = ':';
-    total += 2;
-    std::memcpy(buffer + total, b.data(), b.size());
-    total += b.size();
-    return interner_.intern(std::string_view(buffer, total), *arena_);
-}
-
-// CEP:WHAT: Interns a prefixed spelling such as 'dyn Trait' or the 'a lifetime text.
-// CEP:WHY: Constructs without a dedicated AST field keep their exact source text in one interned id.
-// CEP:STATUS: complete
-// CEP:FAILURE: returns the input id when interning fails.
-// CEP:ASSUMES: prefix plus identifier fits the 530-byte buffer.
-// CEP:COST: one buffer copy plus one interner insertion.
-// CEP:EVIDENCE: dyn type and lifetime argument tests.
-auto Parser::make_prefixed_id(const char* prefix, std::uint32_t id) noexcept -> std::uint32_t {
-    const std::string_view text = interner_.view(id);
-    char buffer[k_join_buffer_bytes];
-    std::size_t total = 0;
-    const std::size_t prefix_length = std::strlen(prefix);
-    std::memcpy(buffer, prefix, prefix_length);
-    total += prefix_length;
-    std::memcpy(buffer + total, text.data(), text.size());
-    total += text.size();
-    return interner_.intern(std::string_view(buffer, total), *arena_);
 }
 
 // CEP:WHAT: Emits one parse-stage error diagnostic anchored at a token.

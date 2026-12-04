@@ -1,5 +1,5 @@
 // CEP:FILE: include/tether/ir/tir.hpp
-// CEP:WHAT: Tether intermediate representation: the frontend representation for lowering (TTH-005 section 32 amendment to TTH-001).
+// CEP:WHAT: Tether intermediate representation: the frontend representation for lowering (TTH-005 section 32 amendment to TTH-001), plus the shared TirBuilder lowering state used by the three lowering translation units.
 // CEP:WHY: The TIR is a frontend representation used for semantic-analysis-driven lowering into LLVM IR; it is not a competing optimizer.
 // CEP:CLASS: CC
 // CEP:STATUS: complete
@@ -13,7 +13,10 @@
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <utility>
+#include <vector>
 
+#include "tether/ast/ast.hpp"
 #include "tether/core/arena.hpp"
 #include "tether/core/diag.hpp"
 #include "tether/sema/typecheck.hpp"
@@ -24,7 +27,8 @@ namespace tether::ir {
 enum class TirOpcode : std::uint8_t {
     const_int = 0, const_float, const_bool, const_char,
     load, store, alloca_stack, alloca_static,
-    add, sub, mul, checked_add, checked_sub, checked_mul,
+    add, sub, mul, div, rem,
+    checked_add, checked_sub, checked_mul,
     checked_div, checked_rem, checked_shl, checked_shr,
     wrapping_add, wrapping_sub, wrapping_mul, wrapping_shl, wrapping_shr,
     bit_and, bit_or, bit_xor, shift_left, shift_right,
@@ -40,11 +44,12 @@ enum class TirOpcode : std::uint8_t {
     drop_owned, copy_value, move_value,
 };
 
-// Instruction flag bits shared by TIR construction (tir_build.cpp) and emission
+// Instruction flag bits shared by TIR construction (tir_build*.cpp) and emission
 // (llvm_emit.cpp). They encode the control-flow join protocol: an alloca_stack
 // marked k_flag_result_cell receives exactly one k_flag_result_store store on
 // every edge into its merge block, and the merge block opens with a single load
-// of that cell, which emission lowers to a phi node.
+// of that cell, which emission lowers to a phi node. Join cells are hoisted to
+// the entry block so the cell pointer dominates every edge store.
 inline constexpr std::uint32_t k_flag_result_cell = 1U << 0;
 inline constexpr std::uint32_t k_flag_result_store = 1U << 1;
 
@@ -57,12 +62,26 @@ inline constexpr std::uint64_t k_panic_overflow = 1;
 inline constexpr std::uint64_t k_panic_divide_by_zero = 2;
 inline constexpr std::uint64_t k_panic_shift_excess = 3;
 
-// Reserved callee_id on call_extern for the external tether_panic function.
+// Callee-id protocol for external calls (call_extern), honored by emission:
+//   callee_id == 0            the reserved tether_panic(i32 reason) function;
+//   callee_id == k >= 1       the k-th extern "C" declaration of the module,
+//                             counted in function declaration order.
+// call_direct.callee_id is the index of the callee in TirModule.functions.
+// Each checked_* site branches on its trap flag into a per-function panic
+// block holding const_int(reason) -> call_extern(0) -> unreachable.
 inline constexpr std::uint32_t k_callee_tether_panic = 0;
 
-// Name-text resolver: maps an interned identifier id to its text. Returns false
-// when the id is unknown. The parser owns the only interner instance; the driver
-// bridges text to the lowering and emission stages through this hook.
+// Checked-arithmetic protocol (emission must honor it): a checked_add/sub/mul
+// produces result = wrapped-or-exact arithmetic value and aux = overflow flag
+// (i1); checked_div/checked_rem produce result = quotient/remainder and
+// aux = divisor-is-zero flag; checked_shl/checked_shr produce result = shifted
+// value and aux = shift-excess flag. Plain add/sub/mul/div/rem (floats only)
+// and all wrapping_* opcodes carry no flag (aux.id == 0) and no panic edge.
+// cond_branch encodes lhs = condition, target_block = true edge, rhs.id =
+// false edge. ret carries a return value, when present, in args/arg_count.
+// load/store carry the byte offset in const_bits; alloca_stack carries the
+// byte size in const_bits; copy_value/move_value/drop_owned carry the single
+// operand in lhs.
 using NameTextResolver = bool (*)(void* context, std::uint32_t id,
                                   std::string_view* text) noexcept;
 
@@ -83,6 +102,9 @@ struct TirInstruction {
     TirValue result{};
     TirValue lhs{};
     TirValue rhs{};
+    // Secondary result of checked_* arithmetic: the trap/overflow flag (bool).
+    // id 0 for every other opcode.
+    TirValue aux{};
     // Operand list for call_direct, call_indirect, call_extern, and value-returning
     // ret; two slots (lhs/rhs) cannot express multi-argument calls.
     TirValue* args = nullptr;
@@ -117,6 +139,12 @@ struct TirFunction {
     bool is_exported = false;
 };
 
+// Struct representation byte: 0 = natural C layout, 1 = packed (offsets are
+// sequential, alignment forced to the explicit-align floor); an explicit
+// #[repr(align(N))] raises TirStruct::alignment to N.
+inline constexpr std::uint8_t k_struct_repr_natural = 0;
+inline constexpr std::uint8_t k_struct_repr_packed = 1;
+
 struct TirStruct {
     std::uint32_t name_id = 0;
     TirType* field_types = nullptr;
@@ -133,6 +161,211 @@ struct TirModule {
     std::uint32_t struct_count = 0;
 };
 
+// ---------------------------------------------------------------------------
+// Internal lowering state. Defined here (not in a private header) because the
+// lowering is split over tir_build.cpp, tir_build_expr.cpp, and
+// tir_build_control.cpp, and those translation units define FunctionState
+// member functions out of line. Not part of the public emitter contract.
+// ---------------------------------------------------------------------------
+
+struct StructEntry {
+    std::uint32_t name_id = 0;
+    std::uint64_t size_bytes = 0;
+    std::uint32_t alignment = 1;
+    std::uint8_t repr = 0;
+    std::vector<std::uint32_t> field_name_ids;
+    std::vector<std::uint32_t> field_offsets;
+    std::vector<TirType> field_types;
+};
+
+struct EnumVariantEntry {
+    std::uint32_t name_id = 0;
+    std::uint64_t discriminant = 0;
+};
+
+struct EnumEntry {
+    std::uint32_t name_id = 0;
+    std::vector<EnumVariantEntry> variants;
+};
+
+// ---------------------------------------------------------------------------
+// Internal layout and classification helpers shared by the three lowering
+// translation units. Not part of the public emitter contract.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] inline auto kind_is_scalar(sema::TypeKind kind) noexcept -> bool {
+    switch (kind) {
+    case sema::TypeKind::bool_:
+    case sema::TypeKind::char_:
+    case sema::TypeKind::i8:
+    case sema::TypeKind::i16:
+    case sema::TypeKind::i32:
+    case sema::TypeKind::i64:
+    case sema::TypeKind::isize:
+    case sema::TypeKind::u8:
+    case sema::TypeKind::u16:
+    case sema::TypeKind::u32:
+    case sema::TypeKind::u64:
+    case sema::TypeKind::usize:
+    case sema::TypeKind::f32:
+    case sema::TypeKind::f64:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// CEP:WHAT: Byte size of a Tether type under the 0.1 LP64 layout model, recursing through declared structs and arrays.
+// CEP:WHY: Struct layout and the size_of intrinsic must be computed deterministically in the frontend before emission (TTH-003 section 17); pointers are pinned to 8 bytes and validated against the LLVM DataLayout at emission time.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns 0 for unknown or over-deep aggregates; callers diagnose where a size is required.
+// CEP:ASSUMES: 64-bit target; nested structs are already laid out; recursion bounded by kMaxStructLayoutDepth = 64.
+// CEP:COST: O(fields) for aggregates, O(1) for scalars.
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp struct layout cases.
+// CEP:ID: TIR-104
+inline constexpr std::uint32_t kMaxStructLayoutDepth = 64;
+inline constexpr std::uint64_t k_pointer_size_bytes = 8;
+inline constexpr std::uint64_t k_enum_default_size_bytes = 4;
+
+[[nodiscard]] inline auto round_up_to(std::uint64_t value, std::uint32_t alignment) noexcept
+    -> std::uint64_t {
+    if (alignment <= 1U) {
+        return value;
+    }
+    return (value + static_cast<std::uint64_t>(alignment) - 1U)
+           / static_cast<std::uint64_t>(alignment)
+           * static_cast<std::uint64_t>(alignment);
+}
+
+[[nodiscard]] inline auto scalar_size_bytes(sema::TypeKind kind) noexcept -> std::uint64_t {
+    const std::uint64_t width = static_cast<std::uint64_t>(sema::bit_width(kind));
+    switch (kind) {
+    case sema::TypeKind::bool_:
+        return 1;
+    case sema::TypeKind::char_:
+    case sema::TypeKind::f32:
+        return 4;
+    case sema::TypeKind::f64:
+        return 8;
+    case sema::TypeKind::isize:
+    case sema::TypeKind::usize:
+    case sema::TypeKind::ref_shared:
+    case sema::TypeKind::ref_mut:
+    case sema::TypeKind::raw_ptr:
+    case sema::TypeKind::slice:
+    case sema::TypeKind::fn_ptr:
+    case sema::TypeKind::trait_object:
+        return k_pointer_size_bytes;
+    case sema::TypeKind::enum_:
+        return k_enum_default_size_bytes;
+    case sema::TypeKind::i8:
+    case sema::TypeKind::i16:
+    case sema::TypeKind::i32:
+    case sema::TypeKind::i64:
+    case sema::TypeKind::u8:
+    case sema::TypeKind::u16:
+    case sema::TypeKind::u32:
+    case sema::TypeKind::u64:
+        return width / 8U;
+    default:
+        return 0;
+    }
+}
+
+[[nodiscard]] inline auto scalar_align_bytes(sema::TypeKind kind) noexcept -> std::uint32_t {
+    const std::uint64_t size = scalar_size_bytes(kind);
+    if (size >= 8) {
+        return 8;
+    }
+    if (size >= 4) {
+        return 4;
+    }
+    if (size >= 2) {
+        return 2;
+    }
+    return 1;
+}
+
+[[nodiscard]] inline auto find_struct(const std::vector<StructEntry>& structs,
+                                      std::uint32_t name_id) noexcept -> const StructEntry* {
+    for (const StructEntry& entry : structs) {
+        if (entry.name_id == name_id) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+// CEP:WHAT: Resolves the byte offset of a named struct field.
+// CEP:WHY: Field access lowering needs the C-layout offset to attach to load/store instructions.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns -1 as an unsigned sentinel when the struct or field is unknown; callers emit a diagnostic.
+// CEP:ASSUMES: struct entries carry resolved field name ids.
+// CEP:COST: O(fields) per lookup.
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp field access case.
+// CEP:ID: TIR-103
+[[nodiscard]] inline auto struct_field_offset(const std::vector<StructEntry>& structs,
+                                              std::uint32_t struct_name_id,
+                                              std::uint32_t field_name_id,
+                                              std::uint32_t* field_index) noexcept
+    -> std::int64_t {
+    const StructEntry* entry = find_struct(structs, struct_name_id);
+    if (entry == nullptr) {
+        return -1;
+    }
+    for (std::size_t index = 0; index < entry->field_name_ids.size(); ++index) {
+        if (entry->field_name_ids[index] == field_name_id) {
+            if (field_index != nullptr) {
+                *field_index = static_cast<std::uint32_t>(index);
+            }
+            return static_cast<std::int64_t>(entry->field_offsets[index]);
+        }
+    }
+    return -1;
+}
+
+[[nodiscard]] inline auto tir_type_size(const TirType& type,
+                                        const std::vector<StructEntry>& structs,
+                                        std::uint32_t depth) noexcept -> std::uint64_t {
+    if (depth > kMaxStructLayoutDepth) {
+        return 0;
+    }
+    if (type.kind == sema::TypeKind::array) {
+        const std::uint64_t element_size =
+            type.element != nullptr ? tir_type_size(*type.element, structs, depth + 1) : 0;
+        return element_size * type.array_length;
+    }
+    if (type.kind == sema::TypeKind::struct_) {
+        const StructEntry* entry = find_struct(structs, type.name_id);
+        return entry != nullptr ? entry->size_bytes : 0;
+    }
+    return scalar_size_bytes(type.kind);
+}
+
+// CEP:WHAT: Natural byte alignment of a TIR type, recursing through declared aggregates.
+// CEP:WHY: Struct field placement and the align_of intrinsic need deterministic alignment constants.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns 1 for unknown kinds; zero-sized members never raise alignment.
+// CEP:ASSUMES: nested structs are already laid out when consulted.
+// CEP:COST: O(fields) per aggregate.
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp align_of case.
+// CEP:ID: TIR-105
+[[nodiscard]] inline auto tir_type_align(const TirType& type,
+                                         const std::vector<StructEntry>& structs,
+                                         std::uint32_t depth) noexcept -> std::uint32_t {
+    if (depth > kMaxStructLayoutDepth) {
+        return 1;
+    }
+    if (type.kind == sema::TypeKind::array) {
+        return type.element != nullptr ? tir_type_align(*type.element, structs, depth + 1) : 1;
+    }
+    if (type.kind == sema::TypeKind::struct_) {
+        const StructEntry* entry = find_struct(structs, type.name_id);
+        return entry != nullptr ? entry->alignment : 1;
+    }
+    return scalar_align_bytes(type.kind);
+}
+
 class TirBuilder {
 public:
     TirBuilder(tether::core::BumpArena& arena, tether::core::DiagSink& sink) noexcept;
@@ -143,9 +376,10 @@ public:
 
     [[nodiscard]] auto build(const sema::CheckedProgram& program) noexcept -> bool;
 
-    // Installs the name-text hook used to resolve primitive type names and
-    // wrapping/checked arithmetic method names. Without it only identifier-id
-    // keyed lookups (locals, functions, structs, fields) are available.
+    // Installs the name-text hook used to resolve primitive type names, method
+    // names, enum variant names, and repr attribute arguments. Without it only
+    // identifier-id keyed lookups (locals, functions, structs, fields) are
+    // available.
     auto set_name_text_resolver(void* resolver_context, NameTextResolver resolver) noexcept -> void;
 
     [[nodiscard]] auto result() const noexcept -> const TirModule&;
@@ -154,8 +388,8 @@ public:
 private:
     struct FunctionState;
 
-    auto lower_function(const sema::FunctionModel& function) noexcept -> void;
     auto emit(tether::core::DiagId id) noexcept -> void;
+    auto populate_module_structs() noexcept -> void;
 
     tether::core::BumpArena* arena_ = nullptr;
     tether::core::DiagSink* sink_ = nullptr;
@@ -165,6 +399,194 @@ private:
     TirModule module_{};
     std::uint32_t errors_ = 0;
     std::uint32_t next_value_id_ = 1;
+};
+
+struct TirBuilder::FunctionState {
+    // Wiring to the owning builder.
+    TirBuilder* owner = nullptr;
+    std::uint32_t* errors = nullptr;
+    core::BumpArena* arena = nullptr;
+    core::DiagSink* sink = nullptr;
+    void* resolver_context = nullptr;
+    NameTextResolver resolver = nullptr;
+    std::uint32_t* next_value_id = nullptr;
+
+    // Module-level tables (declaration order; deterministic).
+    std::vector<StructEntry> structs;
+    std::vector<EnumEntry> enums;
+    std::vector<std::uint32_t> enum_ids;
+    std::vector<std::uint32_t> union_ids;
+    std::vector<std::pair<std::uint32_t, sema::TypeKind>> learned_kinds;
+    std::vector<std::uint32_t> extern_order;
+
+    struct FunctionEntry {
+        std::uint32_t name_id = 0;
+        const ast::FnDecl* decl = nullptr;
+        TirType return_type{};
+        std::vector<TirType> param_types;
+        bool is_extern = false;
+        std::uint32_t extern_callee_id = 0;
+        std::uint32_t index = 0;
+    };
+    std::vector<FunctionEntry> functions;
+
+    struct Binding {
+        std::uint32_t name_id = 0;
+        TirType type{};
+        bool direct = false;
+        TirValue value{};
+    };
+    struct Scope {
+        std::vector<Binding> bindings;
+        std::size_t defer_base = 0;
+    };
+    struct DeferItem {
+        const ast::Expr* action = nullptr;
+        std::vector<Scope> snapshot;
+        bool spent = false;
+    };
+    struct LoopContext {
+        std::uint32_t break_block = 0;
+        std::uint32_t continue_block = 0;
+        std::uint32_t label_id = 0;
+        std::size_t defer_depth = 0;
+        bool has_cell = false;
+        TirValue cell{};
+        TirType cell_type{};
+    };
+    struct ExprResult {
+        TirValue value{};
+        TirType type{};
+        bool is_void = true;
+        bool terminated = false;
+    };
+
+    // Per-function lowering state.
+    const ast::FnDecl* decl = nullptr;
+    TirFunction* function = nullptr;
+    bool arena_failed = false;
+    std::vector<TirInstruction*> entry_allocas;
+    std::vector<std::vector<TirInstruction*>> pending;
+    std::uint32_t current_block = 0;
+    bool current_terminated = false;
+    std::vector<Scope> scopes;
+    std::vector<DeferItem> defers;
+    std::vector<LoopContext> loops;
+    std::uint32_t panic_block_ids[3] = {0, 0, 0};
+    bool panic_block_used[3] = {false, false, false};
+
+    // --- diagnostics and value/block plumbing (tir_build.cpp).
+    auto fail(core::DiagId id, const core::SourceRange& range) noexcept -> void;
+    [[nodiscard]] auto fresh_value(TirType type) noexcept -> TirValue;
+    [[nodiscard]] auto make_instr() noexcept -> TirInstruction*;
+    [[nodiscard]] auto new_block() noexcept -> std::uint32_t;
+    auto switch_to(std::uint32_t block) noexcept -> void;
+    auto append(TirInstruction* instruction) noexcept -> void;
+    auto append_to(std::uint32_t block, TirInstruction* instruction) noexcept -> void;
+
+    // --- instruction emitters (tir_build.cpp).
+    [[nodiscard]] auto emit_alloca(TirType type, std::uint32_t flags) noexcept -> TirValue;
+    [[nodiscard]] auto emit_binary(TirOpcode opcode, TirValue lhs, TirValue rhs,
+                                   TirType result_type) noexcept -> TirValue;
+    [[nodiscard]] auto emit_const_int(std::uint64_t bits, TirType type) noexcept -> TirValue;
+    [[nodiscard]] auto emit_const_bool(bool value) noexcept -> TirValue;
+    [[nodiscard]] auto emit_load(TirValue pointer, TirType loaded_type,
+                                 std::uint64_t byte_offset) noexcept -> TirValue;
+    auto emit_store(TirValue pointer, TirValue value, std::uint64_t byte_offset,
+                    std::uint32_t flags) noexcept -> void;
+    auto emit_br(std::uint32_t target) noexcept -> void;
+    auto emit_cond_branch(TirValue condition, std::uint32_t true_block,
+                          std::uint32_t false_block) noexcept -> void;
+    auto emit_return(TirValue value, bool has_value) noexcept -> void;
+    auto emit_unreachable() noexcept -> void;
+    [[nodiscard]] auto emit_call_direct(std::uint32_t callee_id,
+                                        const TirValue* args, std::uint32_t arg_count,
+                                        TirType result_type) noexcept -> TirValue;
+    [[nodiscard]] auto emit_call_extern(std::uint32_t callee_id,
+                                        const TirValue* args, std::uint32_t arg_count,
+                                        TirType result_type) noexcept -> TirValue;
+    [[nodiscard]] auto emit_call_shape(TirOpcode opcode, std::uint32_t callee_id,
+                                       const TirValue* args, std::uint32_t arg_count,
+                                       TirType result_type) noexcept -> TirValue;
+    [[nodiscard]] auto panic_block_for(std::uint64_t reason) noexcept -> std::uint32_t;
+    auto append_panic_epilogues() noexcept -> void;
+    [[nodiscard]] auto emit_checked_site(TirOpcode opcode, TirValue lhs, TirValue rhs,
+                                         TirType type, std::uint64_t reason) noexcept -> TirValue;
+    [[nodiscard]] auto emit_arith_site(ast::BinaryOp op, TirValue lhs, TirValue rhs,
+                                       TirType type) noexcept -> TirValue;
+
+    // --- names, types, scopes, defers (tir_build.cpp).
+    [[nodiscard]] auto resolve_text(std::uint32_t id) const noexcept -> std::string_view;
+    [[nodiscard]] auto resolve_named(std::uint32_t name_id,
+                                     const core::SourceRange& range) noexcept -> TirType;
+    [[nodiscard]] auto resolve_type(const ast::TypeExpr* type_expr) noexcept -> TirType;
+    [[nodiscard]] auto find_binding(std::uint32_t name_id) noexcept -> Binding*;
+    [[nodiscard]] auto snapshot_scopes() noexcept -> std::vector<Scope>;
+    auto run_defers_to(std::size_t depth) noexcept -> void;
+    auto push_scope() noexcept -> void;
+    auto pop_scope() noexcept -> void;
+    [[nodiscard]] auto tir_type_from_sema(const sema::Type& type) noexcept -> TirType;
+    [[nodiscard]] auto bool_type() const noexcept -> TirType;
+    [[nodiscard]] auto enum_success_discriminant(std::uint32_t enum_name_id) noexcept -> std::uint64_t;
+
+    // --- statements and blocks (tir_build.cpp).
+    auto lower_statement(const ast::Node& node) noexcept -> void;
+    auto lower_var_decl(const ast::VarDecl& var) noexcept -> void;
+    auto lower_defer(const ast::DeferStmt& defer) noexcept -> void;
+    [[nodiscard]] auto lower_block_value(const ast::Block& block) noexcept -> ExprResult;
+
+    // --- result-cell join protocol (tir_build.cpp).
+    auto store_join_value(ExprResult& result, TirValue& cell, bool& has_cell,
+                          TirType& cell_type, bool& has_type,
+                          const core::SourceRange& range) noexcept -> void;
+    [[nodiscard]] auto load_join_value(TirValue cell, bool has_cell, TirType cell_type) noexcept
+        -> ExprResult;
+
+    // --- expression lowering (tir_build_expr.cpp).
+    [[nodiscard]] auto lower_expr(const ast::Expr& expr, const TirType& expected) noexcept
+        -> ExprResult;
+    [[nodiscard]] auto lower_expr_at(const ast::Expr& expr, const TirType& expected) noexcept
+        -> ExprResult;
+    [[nodiscard]] auto lower_unsupported(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_literal(const ast::Expr& expr, const TirType& expected) noexcept
+        -> ExprResult;
+    [[nodiscard]] auto lower_ident(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_binary(const ast::Expr& expr, const TirType& expected) noexcept
+        -> ExprResult;
+    [[nodiscard]] auto lower_unary(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_assign(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_field(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_call(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_method_call(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_cast(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto find_function(std::uint32_t name_id) const noexcept
+        -> const FunctionEntry*;
+    [[nodiscard]] auto lower_assign_into(TirValue cell, const TirType& struct_type,
+                                         std::uint64_t offset,
+                                         const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_panic_arg(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_intrinsic_call(const ast::Expr& expr,
+                                            std::string_view callee_text) noexcept -> ExprResult;
+
+    // --- control-flow lowering (tir_build_control.cpp).
+    [[nodiscard]] auto lower_short_circuit(const ast::Expr& expr, ast::BinaryOp op) noexcept
+        -> ExprResult;
+    [[nodiscard]] auto lower_if(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_match(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto match_pattern_constant(const ast::Pattern& pattern,
+                                              const TirType& scrutinee) noexcept -> TirValue;
+    [[nodiscard]] auto lower_loop_expr(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_break(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_continue(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_return(const ast::Expr& expr) noexcept -> ExprResult;
+    [[nodiscard]] auto lower_question(const ast::Expr& expr) noexcept -> ExprResult;
+
+    // --- function assembly (tir_build.cpp).
+    [[nodiscard]] auto lower_function(const sema::FunctionModel& model) noexcept
+        -> TirFunction*;
+    auto collect_struct(const ast::StructDecl& struct_decl) noexcept -> void;
+    auto collect_enum(const ast::EnumDecl& enum_decl) noexcept -> void;
+    auto layout_registered_struct(const ast::StructDecl& struct_decl) noexcept -> void;
 };
 
 }

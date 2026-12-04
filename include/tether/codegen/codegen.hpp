@@ -18,6 +18,7 @@
 #include "tether/ir/tir.hpp"
 
 namespace llvm {
+class LLVMContext;
 class Module;
 class TargetMachine;
 }

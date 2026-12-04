@@ -44,95 +44,9 @@ auto read_place(BorrowState& state, const core::SourceRange& range, std::uint32_
 auto create_loan(BorrowState& state, const core::SourceRange& range, std::uint32_t target_place,
                  bool exclusive, std::int32_t parent) noexcept -> std::int32_t;
 
-// CEP:WHAT: Emits one borrow diagnostic and counts it in the state error total.
-// CEP:WHY: Every ownership violation must be reported exactly once with source attribution.
-// CEP:STATUS: complete
-// CEP:FAILURE: none.
-// CEP:ASSUMES: the sink outlives the walk.
-// CEP:COST: O(1).
-// CEP:EVIDENCE: exercised by every rejection case of tests/unit/sema/borrow_test.cpp.
-auto emit_borrow_diag(BorrowState& state, core::DiagId id, const core::SourceRange& range) noexcept -> void {
-    core::Diagnostic diagnostic{};
-    diagnostic.id = id;
-    diagnostic.stage = core::Stage::borrow;
-    diagnostic.range = range;
-    state.sink->emit(diagnostic);
-    state.errors += 1U;
-}
 
-// CEP:WHAT: Decides whether the shape at the given index is trivially copyable.
-// CEP:WHY: Scope-exit obligations and copy() legality are copyability decisions (TTH-004 sections 3 and 10).
-// CEP:STATUS: complete
-// CEP:FAILURE: unknown shapes return false, which is the conservative answer.
-// CEP:ASSUMES: element indices are valid or kNoShape.
-// CEP:COST: O(shape depth) bounded by kMaxShapeDepth.
-// CEP:EVIDENCE: copy-attribute and primitive-shape cases of tests/unit/sema/borrow_test.cpp.
-auto shape_is_copy(const std::vector<Shape>& shapes, std::int32_t shape_index, std::uint32_t depth) noexcept -> bool {
-    if (shape_index < 0 || shape_index >= static_cast<std::int32_t>(shapes.size()) || depth > kMaxShapeDepth) {
-        return false;
-    }
-    const Shape& shape = shapes[static_cast<std::size_t>(shape_index)];
-    switch (shape.kind) {
-    case kShUnit:
-    case kShNever:
-    case kShBool:
-    case kShChar:
-    case kShInt:
-    case kShFloat:
-    case kShRawPtr:
-    case kShFnPtr:
-    case kShRefShared:
-        return true;
-    case kShArray:
-    case kShTuple:
-        return shape.elem == kNoShape || shape_is_copy(shapes, shape.elem, depth + 1U);
-    case kShStruct: {
-        // Struct copyability is the #[copy] attribute recorded at declaration time;
-        // the entry itself was consulted by the caller through find_struct, so the
-        // shape-level answer uses the declaration scan through the shape name id.
-        return shape.name_id != 0U;
-    }
-    default:
-        return false;
-    }
-}
 
-// CEP:WHAT: Returns the nominal name id recorded on a shape, or zero.
-// CEP:WHY: Struct copyability needs the declaration lookup key.
-// CEP:STATUS: complete
-// CEP:FAILURE: none.
-// CEP:ASSUMES: none.
-// CEP:COST: O(1).
-// CEP:EVIDENCE: aggregate-shape cases.
-auto shape_name_id(const std::vector<Shape>& shapes, std::int32_t shape_index) noexcept -> std::uint32_t {
-    if (shape_index < 0 || shape_index >= static_cast<std::int32_t>(shapes.size())) {
-        return 0U;
-    }
-    return shapes[static_cast<std::size_t>(shape_index)].name_id;
-}
 
-// CEP:WHAT: Reports whether a struct declaration opted into copy semantics.
-// CEP:WHY: User aggregates are non-copy unless #[copy] is present (TTH-004 section 3.1).
-// CEP:STATUS: complete
-// CEP:FAILURE: unknown names return false.
-// CEP:ASSUMES: none.
-// CEP:COST: O(struct table).
-// CEP:EVIDENCE: #[copy] struct cases of tests/unit/sema/borrow_test.cpp.
-auto struct_is_copy(BorrowState& state, std::uint32_t name_id) noexcept -> bool {
-    const StructEntry* entry = find_struct(state, name_id);
-    return entry != nullptr && entry->is_copy;
-}
-
-// CEP:WHAT: Reports whether an enum declaration opted into copy semantics.
-// CEP:STATUS: complete
-// CEP:FAILURE: unknown names return false.
-// CEP:ASSUMES: none.
-// CEP:COST: O(enum table).
-// CEP:EVIDENCE: #[copy] enum cases.
-auto enum_is_copy(BorrowState& state, std::uint32_t name_id) noexcept -> bool {
-    const EnumEntry* entry = find_enum(state, name_id);
-    return entry != nullptr && entry->is_copy;
-}
 
 // CEP:WHAT: Finds a binding slot by interned name, searching frames from innermost outward.
 // CEP:WHY: Lexical scoping rules decide which binding a name denotes (TTH-004 section 5).

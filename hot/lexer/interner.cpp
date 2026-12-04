@@ -377,7 +377,16 @@ auto Lexer::lex_char_literal(tether::core::BumpArena& arena) noexcept -> Token {
             emit(tether::core::DiagId::lex_bad_escape, start);
             return make_token(TokenKind::char_literal, start);
         }
-        const std::string_view text{cursor_.data + content.offset, length};
+        // Lifetime text interns with its leading quote so identifiers like `f`
+        // never share an id with the lifetime vocabulary (TTH-002-OQ-002).
+        char lifetime_buffer[tether::core::k_max_ident_bytes + 1U];
+        lifetime_buffer[0U] = '\'';
+        const std::size_t lifetime_length = length < tether::core::k_max_ident_bytes
+            ? length : tether::core::k_max_ident_bytes;
+        for (std::size_t index = 0U; index < lifetime_length; ++index) {
+            lifetime_buffer[index + 1U] = cursor_.data[content.offset + index];
+        }
+        const std::string_view text{lifetime_buffer, lifetime_length + 1U};
         Token token = make_token(TokenKind::lifetime_quote, start);
         token.text_id = interner_->intern(text, arena);
         if (token.text_id == Interner::k_invalid_id) { token.text_id = 0U; emit(tether::core::DiagId::driver_capacity_exceeded, start); }

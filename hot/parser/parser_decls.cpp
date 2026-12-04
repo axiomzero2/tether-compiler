@@ -84,8 +84,8 @@ constexpr SeedEntry k_seed_entries[] = {
     {builtin::kTraitShl, "Shl"}, {builtin::kTraitShr, "Shr"}, {builtin::kTraitNeg, "Neg"},
     {builtin::kTraitNot, "Not"}, {builtin::kTraitEq, "Eq"}, {builtin::kTraitOrd, "Ord"},
     {builtin::kTraitIndex, "Index"}, {builtin::kTraitDeref, "Deref"},
-    {builtin::kLifetimeA, "a"}, {builtin::kLifetimeB, "b"}, {builtin::kLifetimeC, "c"},
-    {builtin::kLifetimeD, "d"}, {builtin::kLifetimeE, "e"}, {builtin::kLifetimeF, "f"},
+    {builtin::kLifetimeA, "'a"}, {builtin::kLifetimeB, "'b"}, {builtin::kLifetimeC, "'c"},
+    {builtin::kLifetimeD, "'d"}, {builtin::kLifetimeE, "'e"}, {builtin::kLifetimeF, "'f"},
     {builtin::kReservedMacro, "macro"}, {builtin::kReservedAsync, "async"},
     {builtin::kReservedAwait, "await"}, {builtin::kReservedPinned, "pinned"},
     {builtin::kReservedTypeof, "typeof"}, {builtin::kReservedVar, "var"},
@@ -192,8 +192,10 @@ auto effects_mask_from_text(const std::string_view text) noexcept -> std::uint32
 // CEP:COST: O(1) text compare per call.
 // CEP:EVIDENCE: lifetime-parameter and scope-block cases in the parser tests.
 auto canonical_lifetime_id(const std::string_view name, const std::uint32_t text_id) noexcept -> std::uint32_t {
-    if (name.size() == 1U && name[0] >= 'a' && name[0] <= 'f') {
-        return builtin::kLifetimeA + static_cast<std::uint32_t>(name[0] - 'a');
+    // Lifetime spellings carry the leading quote so single-letter identifiers
+    // never collide with the compiler-vocabulary ids (TTH-002-OQ-002).
+    if (name.size() == 2U && name[0U] == '\'' && name[1U] >= 'a' && name[1U] <= 'f') {
+        return builtin::kLifetimeA + static_cast<std::uint32_t>(name[1U] - 'a');
     }
     return text_id;
 }
@@ -237,16 +239,6 @@ auto parser_seed_vocabulary(Interner& interner, BumpArena& arena) noexcept -> vo
     }
 }
 
-// CEP:WHAT: Interner text lookup used for contextual keyword checks such as contract names, effect names, and scope/assert/assume heads.
-// CEP:WHY: The parser must compare source text without std::string.
-// CEP:STATUS: complete
-// CEP:FAILURE: returns an empty view for unknown ids.
-// CEP:ASSUMES: the interner was reserved at construction.
-// CEP:COST: O(1) hash lookup inside the interner.
-// CEP:EVIDENCE: effect, contract, and contextual-keyword parsing tests.
-auto Parser::view(std::uint32_t id) const noexcept -> std::string_view {
-    return interner_.view(id);
-}
 
 // CEP:WHAT: Interns the '::'-joined text of two ids, preserving full path spellings in one id.
 // CEP:WHY: Paths a::b::c are stored as a single interned spelling because Expr carries one name field.
@@ -289,22 +281,6 @@ auto Parser::make_prefixed_id(const char* prefix, std::uint32_t id) noexcept -> 
     return interner_.intern(std::string_view(buffer, total), *arena_);
 }
 
-// CEP:WHAT: Reads one identifier token, emitting the caller's diagnostic when absent.
-// CEP:WHY: Names appear in nearly every production; one helper keeps failure behavior uniform (zero means absent, never fabricated).
-// CEP:STATUS: complete
-// CEP:FAILURE: emits the given diagnostic and returns zero when the current token is not an identifier.
-// CEP:ASSUMES: interner id zero is never a real name.
-// CEP:COST: O(1).
-// CEP:EVIDENCE: every named-declaration test.
-auto Parser::expect_identifier(DiagId on_error) noexcept -> std::uint32_t {
-    if (current_.kind != TokenKind::identifier) {
-        emit(on_error, current_);
-        return 0U;
-    }
-    const std::uint32_t id = current_.text_id;
-    advance();
-    return id;
-}
 
 // CEP:ID: PARSER-102
 // CEP:WHAT: Parses the `#[name]` / `#[name(args)]` attribute list, maps names to canonical ids, lowers #[derive(Copy)] to the bare kAttrCopy form, and rejects the `@` dialect and unknown names.
@@ -1062,7 +1038,9 @@ auto Parser::parse_function(SourceRange keyword_range, bool is_unsafe, bool is_e
     std::uint32_t contract_count = 0U;
     decl->contracts = parse_contract_clauses(contract_count);
     decl->contract_count = contract_count;
-    if (accept(TokenKind::brace_l)) {
+    if (current_.kind == TokenKind::brace_l) {
+        // parse_block consumes the opening brace itself; consuming it here as well
+        // would make the block parser read the closing brace as its opener.
         decl->body = parse_block();
     } else if (accept(TokenKind::semicolon)) {
         decl->body = nullptr;
@@ -1429,6 +1407,33 @@ auto Parser::parse_field_list(std::uint32_t& count) noexcept -> Field** {
         report_capacity();
     }
     return fields;
+}
+
+}
+
+// CEP:ID: PARSER-091
+
+namespace tether::ast {
+
+// CEP:WHAT: Classifies node kinds for declaration, expression, and pattern dispatch.
+// CEP:WHY: Semantic analysis and lowering share one classifier instead of repeating kind ranges per stage.
+// CEP:STATUS: complete
+// CEP:FAILURE: none.
+// CEP:ASSUMES: the AST lists expression kinds contiguously from expr_literal to expr_block and pattern kinds from pattern_literal to pattern_at.
+// CEP:COST: O(1) comparisons.
+// CEP:EVIDENCE: exercised by every semantic walk and the TIR statement dispatcher.
+auto is_decl(NodeKind kind) noexcept -> bool {
+    return kind == NodeKind::mod_decl || kind == NodeKind::use_decl || kind == NodeKind::type_alias
+        || kind == NodeKind::struct_decl || kind == NodeKind::enum_decl || kind == NodeKind::union_decl
+        || kind == NodeKind::trait_decl || kind == NodeKind::impl_decl || kind == NodeKind::function_decl;
+}
+
+auto is_expression(NodeKind kind) noexcept -> bool {
+    return kind >= NodeKind::expr_literal && kind <= NodeKind::expr_block;
+}
+
+auto is_pattern(NodeKind kind) noexcept -> bool {
+    return kind >= NodeKind::pattern_literal && kind <= NodeKind::pattern_at;
 }
 
 }

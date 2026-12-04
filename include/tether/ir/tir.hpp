@@ -286,6 +286,23 @@ inline constexpr std::uint64_t k_enum_default_size_bytes = 4;
     return 1;
 }
 
+// Primitive type spellings shared by the lowering units; resolution goes through
+// the name-text hook because interner ids are source-dependent.
+struct PrimitiveMapping {
+    const char* text;
+    sema::TypeKind kind;
+};
+
+inline constexpr PrimitiveMapping k_primitive_names[] = {
+    {"bool", sema::TypeKind::bool_},   {"char", sema::TypeKind::char_},
+    {"i8", sema::TypeKind::i8},        {"i16", sema::TypeKind::i16},
+    {"i32", sema::TypeKind::i32},      {"i64", sema::TypeKind::i64},
+    {"isize", sema::TypeKind::isize},  {"u8", sema::TypeKind::u8},
+    {"u16", sema::TypeKind::u16},      {"u32", sema::TypeKind::u32},
+    {"u64", sema::TypeKind::u64},      {"usize", sema::TypeKind::usize},
+    {"f32", sema::TypeKind::f32},      {"f64", sema::TypeKind::f64},
+};
+
 [[nodiscard]] inline auto find_struct(const std::vector<StructEntry>& structs,
                                       std::uint32_t name_id) noexcept -> const StructEntry* {
     for (const StructEntry& entry : structs) {

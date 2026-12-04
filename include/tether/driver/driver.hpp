@@ -41,7 +41,7 @@ enum class ExitCode : std::uint8_t {
 struct Options {
     std::string input_path;
     std::string output_path;
-    EmitMode emit_mode = EmitMode::llvm_ir_text;
+    codegen::EmitMode emit_mode = codegen::EmitMode::llvm_ir_text;
     codegen::OptimizationLevel optimization = codegen::OptimizationLevel::o0;
     Stage stop_after = Stage::codegen;
     bool verify_ir = true;

@@ -738,9 +738,9 @@ auto check_lifetime_quotes() -> void {
     const std::vector<Token> tokens = scan(session, "'static 'outer:");
     assert(tokens.size() == kThreeTokensWithEof);
     assert(tokens[0].kind == TokenKind::lifetime_quote);
-    assert(session.interner.view(tokens[0].text_id) == "static");
+    assert(session.interner.view(tokens[0].text_id) == "'static");
     assert(tokens[1].kind == TokenKind::lifetime_quote);
-    assert(session.interner.view(tokens[1].text_id) == "outer");
+    assert(session.interner.view(tokens[1].text_id) == "'outer");
     assert(tokens[kIndexThird].kind == TokenKind::colon);
 }
 

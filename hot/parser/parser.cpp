@@ -340,22 +340,34 @@ auto Parser::exit_depth() noexcept -> void {
 // CEP:ASSUMES: braces are left balanced to the enclosing parser.
 // CEP:COST: O(skipped tokens).
 // CEP:EVIDENCE: multi-error recovery test with distinct diagnostic positions.
+// CEP:WHAT: Skips tokens until a statement or item boundary, always making progress.
+// CEP:WHY: Recovery that stops on an unconsumed boundary token loops forever at the caller; forcing one advance on zero progress keeps every recovery bounded (TTH-002 section 15.2).
+// CEP:STATUS: complete
+// CEP:FAILURE: none; the bound is one forced token per call.
+// CEP:ASSUMES: at_end() is reliable for the current token stream.
+// CEP:COST: O(tokens skipped).
+// CEP:EVIDENCE: recovery and top-level rejection cases of the parser suite.
+// CEP:ID: PARSER-301
 auto Parser::skip_to_recovery_point() noexcept -> void {
+    const tether::core::Position entry = current_.range.begin;
     for (;;) {
         if (at_end()) {
-            return;
+            break;
         }
         const TokenKind kind = current_.kind;
         if (kind == TokenKind::semicolon) {
             advance();
-            return;
+            break;
         }
         if (kind == TokenKind::brace_r) {
-            return;
+            break;
         }
         if (token_starts_item(kind) || token_starts_statement(kind)) {
-            return;
+            break;
         }
+        advance();
+    }
+    if (current_.range.begin.offset == entry.offset && !at_end()) {
         advance();
     }
 }

@@ -84,6 +84,10 @@ public:
 
     [[nodiscard]] auto error_count() const noexcept -> std::uint32_t;
 
+    // The parser owns the interner and seeds the canonical vocabulary before
+    // lexing; downstream stages resolve interned ids through this accessor.
+    [[nodiscard]] auto interner() noexcept -> tether::lexer::Interner& { return interner_; }
+
 private:
     using Token = tether::lexer::Token;
 

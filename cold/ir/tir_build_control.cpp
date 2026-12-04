@@ -504,4 +504,344 @@ struct MatchArmView {
     return result;
 }
 
+
+// ---------------------------------------------------------------------------
+// Type resolution, named-type lookup, and the result-cell join protocol.
+// ---------------------------------------------------------------------------
+
+// CEP:WHAT: Resolves a declaration name to its TIR type using the struct, enum, union, and learned-kind tables.
+// CEP:WHY: Named nominal types carry their kind from the declaration tables so aggregate layout and enum discriminants resolve without inference.
+// CEP:STATUS: complete
+// CEP:FAILURE: unknown names emit type_unknown and return the error kind, which downstream lowering rejects loudly.
+// CEP:ASSUMES: populate tables ran before any function body lowering.
+// CEP:COST: O(table size) per lookup.
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp named-type cases.
+// CEP:ID: TIR-160
+auto TirBuilder::FunctionState::resolve_named(std::uint32_t name_id,
+                                              const core::SourceRange& range) noexcept -> TirType {
+    TirType resolved{};
+    for (const StructEntry& entry : structs) {
+        if (entry.name_id == name_id) {
+            resolved.kind = sema::TypeKind::struct_;
+            resolved.name_id = name_id;
+            return resolved;
+        }
+    }
+    for (const EnumEntry& entry : enums) {
+        if (entry.name_id == name_id) {
+            resolved.kind = sema::TypeKind::enum_;
+            resolved.name_id = name_id;
+            return resolved;
+        }
+    }
+    for (const std::uint32_t union_id : union_ids) {
+        if (union_id == name_id) {
+            resolved.kind = sema::TypeKind::union_;
+            resolved.name_id = name_id;
+            return resolved;
+        }
+    }
+    for (const auto& [learned_id, kind] : learned_kinds) {
+        if (learned_id == name_id) {
+            resolved.kind = kind;
+            resolved.name_id = name_id;
+            return resolved;
+        }
+    }
+    fail(core::DiagId::type_unknown, range);
+    resolved.kind = sema::TypeKind::error;
+    return resolved;
+}
+
+// CEP:WHAT: Resolves a source type expression onto the canonical TIR type recursively.
+// CEP:WHY: Every declaration and conversion needs one canonical lowering type; primitives match through the name-text hook, aggregates through the declaration tables.
+// CEP:STATUS: complete
+// CEP:FAILURE: unknown names or missing elements return the error kind; recursion depth is bounded by the parse limit.
+// CEP:ASSUMES: the resolver hook can render primitive spellings.
+// CEP:COST: O(type expression size).
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp type-resolution cases.
+// CEP:ID: TIR-161
+auto TirBuilder::FunctionState::resolve_type(const ast::TypeExpr* type_expr) noexcept -> TirType {
+    TirType resolved{};
+    if (type_expr == nullptr) {
+        resolved.kind = sema::TypeKind::error;
+        return resolved;
+    }
+    switch (type_expr->kind) {
+    case ast::NodeKind::type_path: {
+        std::string_view text;
+        if (resolver != nullptr && resolver(resolver_context, type_expr->name_id, &text)) {
+            for (const auto& mapping : k_primitive_names) {
+                if (mapping.text == text) {
+                    resolved.kind = mapping.kind;
+                    return resolved;
+                }
+            }
+        }
+        return resolve_named(type_expr->name_id, type_expr->range);
+    }
+    case ast::NodeKind::type_generic:
+        resolved.kind = sema::TypeKind::generic_param;
+        resolved.name_id = type_expr->name_id;
+        return resolved;
+    case ast::NodeKind::type_ref:
+    case ast::NodeKind::type_ptr: {
+        resolved.kind = type_expr->kind == ast::NodeKind::type_ref
+            ? (type_expr->is_mut ? sema::TypeKind::ref_mut : sema::TypeKind::ref_shared)
+            : sema::TypeKind::raw_ptr;
+        resolved.name_id = type_expr->name_id;
+        if (type_expr->element != nullptr) {
+            TirType* element = arena->make<TirType>();
+            if (element == nullptr) {
+                arena_failed = true;
+                resolved.kind = sema::TypeKind::error;
+                return resolved;
+            }
+            *element = resolve_type(type_expr->element);
+            resolved.element = element;
+        }
+        return resolved;
+    }
+    case ast::NodeKind::type_array:
+        resolved.kind = sema::TypeKind::array;
+        resolved.array_length = type_expr->const_value;
+        if (type_expr->element != nullptr) {
+            TirType* element = arena->make<TirType>();
+            if (element == nullptr) {
+                arena_failed = true;
+                resolved.kind = sema::TypeKind::error;
+                return resolved;
+            }
+            *element = resolve_type(type_expr->element);
+            resolved.element = element;
+        }
+        return resolved;
+    case ast::NodeKind::type_slice:
+        resolved.kind = sema::TypeKind::slice;
+        if (type_expr->element != nullptr) {
+            TirType* element = arena->make<TirType>();
+            if (element == nullptr) {
+                arena_failed = true;
+                resolved.kind = sema::TypeKind::error;
+                return resolved;
+            }
+            *element = resolve_type(type_expr->element);
+            resolved.element = element;
+        }
+        return resolved;
+    case ast::NodeKind::type_tuple:
+        resolved.kind = sema::TypeKind::tuple;
+        return resolved;
+    case ast::NodeKind::type_fn_ptr:
+        resolved.kind = sema::TypeKind::fn_ptr;
+        return resolved;
+    case ast::NodeKind::type_unit:
+        resolved.kind = sema::TypeKind::unit;
+        return resolved;
+    case ast::NodeKind::type_never:
+        resolved.kind = sema::TypeKind::never;
+        return resolved;
+    default:
+        resolved.kind = sema::TypeKind::error;
+        return resolved;
+    }
+}
+
+// CEP:WHAT: Returns the success discriminant of an enum (the first declared variant).
+// CEP:WHY: The question operator and enum matches branch on the success variant, whose value must match the declaration order (Ok/Some first).
+// CEP:STATUS: complete
+// CEP:FAILURE: unknown enums return zero, which is the implicit first-variant value.
+// CEP:ASSUMES: implicit discriminants count from zero in declaration order.
+// CEP:COST: O(enums).
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp question-discriminant case.
+// CEP:ID: TIR-162
+auto TirBuilder::FunctionState::enum_success_discriminant(std::uint32_t enum_name_id) noexcept
+    -> std::uint64_t {
+    for (const EnumEntry& entry : enums) {
+        if (entry.name_id == enum_name_id && !entry.variants.empty()) {
+            return entry.variants.front().discriminant;
+        }
+    }
+    return 0U;
+}
+
+// CEP:WHAT: Stores one branch result into the join cell, allocating the flagged cell on first store.
+// CEP:WHY: Every predecessor edge of a value-producing join stores exactly once so emission can replace the merge load with a phi (k_flag_result_cell protocol).
+// CEP:STATUS: complete
+// CEP:FAILURE: terminated branches store nothing because their edge never reaches the merge; void branches leave the cell untouched.
+// CEP:ASSUMES: all storing branches produce the same type (checked upstream).
+// CEP:COST: one cell allocation per join plus one store per edge.
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp join-cell cases.
+// CEP:ID: TIR-163
+auto TirBuilder::FunctionState::store_join_value(ExprResult& result, TirValue& cell, bool& has_cell,
+                                                 TirType& cell_type, bool& has_type,
+                                                 const core::SourceRange& range) noexcept -> void {
+    if (result.is_void || result.terminated) {
+        return;
+    }
+    if (!has_cell) {
+        cell = emit_alloca(result.type, k_flag_result_cell);
+        if (cell.id == 0U) {
+            return;
+        }
+        has_cell = true;
+        cell_type = result.type;
+        has_type = true;
+    }
+    emit_store(cell, result.value, 0, k_flag_result_store);
+    static_cast<void>(range);
+}
+
+// CEP:WHAT: Loads the join value at the merge block after all edge stores.
+// CEP:WHY: The merge load of the flagged cell is the phi-defining instruction; void joins carry no value.
+// CEP:STATUS: complete
+// CEP:FAILURE: a missing cell yields a void result; emission keeps the alloca/store/load form rather than fabricating a phi.
+// CEP:ASSUMES: called exactly once per join, with the merge block current.
+// CEP:COST: one load.
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp join-load cases.
+// CEP:ID: TIR-164
+auto TirBuilder::FunctionState::load_join_value(TirValue cell, bool has_cell,
+                                                TirType cell_type) noexcept -> ExprResult {
+    ExprResult result{};
+    if (!has_cell || cell.id == 0U) {
+        result.is_void = true;
+        result.type = cell_type;
+        return result;
+    }
+    result.value = emit_load(cell, cell_type, 0);
+    result.type = cell_type;
+    result.is_void = false;
+    return result;
+}
+
+// CEP:WHAT: Lowers one block as a value-producing expression with its own scope and tail expression.
+// CEP:WHY: Block expressions produce their final expression's value (TTH-016 section 3); scope exit runs deferred cleanup in reverse registration order.
+// CEP:STATUS: complete
+// CEP:FAILURE: statement diagnostics propagate through the sink; a missing tail yields a void result.
+// CEP:ASSUMES: statements are parser-produced nodes; the current block is live.
+// CEP:COST: O(block size).
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp block-expression cases.
+// CEP:ID: TIR-165
+auto TirBuilder::FunctionState::lower_block_value(const ast::Block& block) noexcept -> ExprResult {
+    push_scope();
+    for (std::uint32_t index = 0; index < block.statement_count; ++index) {
+        const ast::Node* statement = block.statements != nullptr ? block.statements[index] : nullptr;
+        if (statement != nullptr) {
+            lower_statement(*statement);
+        }
+    }
+    ExprResult result{};
+    if (block.tail_expr != nullptr) {
+        TirType expected{};
+        expected.kind = sema::TypeKind::error;
+        result = lower_expr(*block.tail_expr, expected);
+    } else {
+        result.is_void = true;
+    }
+    pop_scope();
+    return result;
+}
+
+
+// ---------------------------------------------------------------------------
+// Statements.
+// ---------------------------------------------------------------------------
+
+// CEP:WHAT: Lowers one statement node by dispatching to its construct handler.
+// CEP:WHY: The statement walk is the deterministic backbone of body lowering; expression-valued statements flow through the expression unit.
+// CEP:STATUS: complete
+// CEP:FAILURE: unsupported statement kinds emit lower_unsupported_construct.
+// CEP:ASSUMES: expression statements are expr_stmt wrappers with the payload in lhs (or bare expression nodes).
+// CEP:COST: O(statement size).
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp statement cases.
+// CEP:ID: TIR-166
+auto TirBuilder::FunctionState::lower_statement(const ast::Node& node) noexcept -> void {
+    switch (node.kind) {
+    case ast::NodeKind::let_stmt:
+    case ast::NodeKind::var_decl:
+    case ast::NodeKind::const_decl:
+    case ast::NodeKind::static_decl:
+        lower_var_decl(static_cast<const ast::VarDecl&>(node));
+        return;
+    case ast::NodeKind::defer_stmt:
+        lower_defer(static_cast<const ast::DeferStmt&>(node));
+        return;
+    case ast::NodeKind::block:
+        static_cast<void>(lower_block_value(static_cast<const ast::Block&>(node)));
+        return;
+    default:
+        break;
+    }
+    if (ast::is_expression(node.kind)) {
+        TirType expected{};
+        expected.kind = sema::TypeKind::error;
+        static_cast<void>(lower_expr(static_cast<const ast::Expr&>(node), expected));
+        return;
+    }
+    if (node.kind == ast::NodeKind::expr_stmt) {
+        // expr_stmt wrappers carry their payload in lhs per the parser contract.
+        const auto& stmt = static_cast<const ast::Expr&>(node);
+        if (stmt.lhs != nullptr) {
+            TirType expected{};
+            expected.kind = sema::TypeKind::error;
+            static_cast<void>(lower_expr(*stmt.lhs, expected));
+        }
+        return;
+    }
+    fail(core::DiagId::lower_unsupported_construct, node.range);
+}
+
+// CEP:WHAT: Lowers one let, var, const, or static declaration into a binding with its initializer.
+// CEP:WHY: Mutable bindings own an entry-hoisted cell; immutable ones bind their value directly; the declared type is authoritative (no inference).
+// CEP:STATUS: complete
+// CEP:FAILURE: unresolvable types and arena exhaustion emit diagnostics through the shared failure path.
+// CEP:ASSUMES: the declared type is always present (parser and typechecker enforce it).
+// CEP:COST: O(initializer size) plus one cell per mutable binding.
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp binding cases.
+// CEP:ID: TIR-167
+auto TirBuilder::FunctionState::lower_var_decl(const ast::VarDecl& var) noexcept -> void {
+    const TirType declared = resolve_type(var.declared_type);
+    ExprResult initializer{};
+    initializer.is_void = true;
+    if (var.initializer != nullptr) {
+        initializer = lower_expr(*var.initializer, declared);
+    }
+    // Discarded bindings still evaluate the initializer.
+    if (var.is_let_underscore || var.name_id == 0U) {
+        return;
+    }
+    Binding binding{};
+    binding.name_id = var.name_id;
+    binding.type = declared;
+    if (var.is_mut) {
+        binding.direct = false;
+        binding.value = emit_alloca(declared, 0);
+        if (!initializer.is_void && initializer.value.id != 0U) {
+            emit_store(binding.value, initializer.value, 0, 0);
+        }
+    } else {
+        binding.direct = true;
+        binding.value = initializer.value;
+    }
+    if (!scopes.empty()) {
+        scopes.back().bindings.push_back(binding);
+    }
+}
+
+// CEP:WHAT: Registers one defer action with the scope snapshot it will run against.
+// CEP:WHY: Deferred cleanup runs against the captured bindings of its registration scope, exactly once per exit edge (TTH-004 section 10.7).
+// CEP:STATUS: complete
+// CEP:FAILURE: none beyond the action's own lowering at exit time.
+// CEP:ASSUMES: the action is an expression node.
+// CEP:COST: O(1) registration.
+// CEP:EVIDENCE: tests/unit/ir/tir_test.cpp defer case.
+// CEP:ID: TIR-168
+auto TirBuilder::FunctionState::lower_defer(const ast::DeferStmt& defer) noexcept -> void {
+    DeferItem item{};
+    item.action = defer.action;
+    item.snapshot = snapshot_scopes();
+    item.spent = false;
+    defers.push_back(std::move(item));
+}
+
 }  // namespace tether::ir

@@ -1006,6 +1006,24 @@ auto ModuleBuilder::declare_panic_and_externs() noexcept -> void {
 
 }  // namespace
 
+
+// CEP:WHAT: Initializes the native target for object emission once per process.
+// CEP:WHY: TargetMachine construction requires registered target information; initialization is idempotent.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns true; target registration failure surfaces at TargetMachine construction.
+// CEP:ASSUMES: single-threaded initialization.
+// CEP:COST: one-time.
+// CEP:EVIDENCE: object emission case of tests/unit/codegen/codegen_test.cpp.
+auto initialize_native_targets() noexcept -> bool {
+    static const bool initialized = []() noexcept {
+        llvm::InitializeNativeTarget();
+        llvm::InitializeNativeTargetAsmPrinter();
+        llvm::InitializeNativeTargetAsmParser();
+        return true;
+    }();
+    return initialized;
+}
+
 // ---------------------------------------------------------------------------
 // LlvmEmitter public API.
 // ---------------------------------------------------------------------------

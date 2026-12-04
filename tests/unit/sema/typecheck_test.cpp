@@ -1,30 +1,20 @@
 // CEP:FILE: tests/unit/sema/typecheck_test.cpp
-// CEP:WHAT: Assert-based unit tests for the cold sema type checker: canonical types, name resolution, explicit conversions, effects, match exhaustiveness, unsafe authority, and the CheckedProgram contract.
-// CEP:WHY: Every acceptance and rejection rule of TTH-003/TTH-007/TTH-015/TTH-016 that sema owns must be pinned by a named case; the suite is the evidence contract for the stage.
+// CEP:WHAT: Assert-based unit tests for the core typing and name-resolution rules of the cold sema type checker: explicit annotations, nominal versus structural unification, generic arguments and bounds, literals, struct literals, patterns, match exhaustiveness, control flow, module items, and method resolution.
+// CEP:WHY: Every acceptance and rejection rule of TTH-003/TTH-007/TTH-015/TTH-016 that core typing owns must be pinned by a named case; the suite is the evidence contract for the stage. The reserved-vocabulary and unsafe-authority cases live in typecheck_reserved_test.cpp, and both programs build their modules through the shared harness of typecheck_harness.hpp.
 // CEP:CLASS: CC
 // CEP:STATUS: complete
 // CEP:FAILURE: a failed assertion aborts the binary through the standard assert path (-UNDEBUG); no silent substitutions exist.
-// CEP:ASSUMES: cases build in-memory AST modules directly through the arena (the parser front end is a separate stage with its own suite) and run the real TypeChecker::check pipeline per module; user name ids start at kFirstUserNameId per names.hpp.
-// CEP:COST: microseconds per case; each case owns a fresh arena and sink; the instantiation-budget case is bounded by k_max_instantiations.
+// CEP:ASSUMES: cases build in-memory AST modules directly through the shared harness (the parser front end is a separate stage with its own suite) and run the real TypeChecker::check pipeline per module; user name ids start at kFirstUserNameId per names.hpp.
+// CEP:COST: microseconds per case; each case owns a fresh fixture arena and sink.
 // CEP:EVIDENCE: main() prints one pass line per case and exits zero only when every assertion holds.
 
-#include <cassert>
-#include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <string>
-#include <utility>
 #include <vector>
 
 #include "../test_case.hpp"
 
-#include "tether/core/arena.hpp"
-#include "tether/core/diag.hpp"
-#include "tether/core/diag_sink.hpp"
-#include "tether/core/limits.hpp"
-#include "tether/sema/names.hpp"
-#include "tether/sema/typecheck.hpp"
-#include "tether/sema/typecheck_internal.hpp"
+#include "typecheck_harness.hpp"
 
 namespace {
 
@@ -33,576 +23,18 @@ namespace core = tether::core;
 namespace sema = tether::sema;
 namespace builtin = tether::sema::builtin;
 
-// ---------------------------------------------------------------------------
-// Harness: name table, sink, fixture, builders.
-// ---------------------------------------------------------------------------
-
-// User identifiers intern at kFirstUserNameId and above (names.hpp); the table
-// hands out one stable id per spelling for the whole process run.
-auto user_id(const std::string& spelling) -> std::uint32_t {
-    static std::vector<std::pair<std::string, std::uint32_t>> table;
-    for (const std::pair<std::string, std::uint32_t>& entry : table) {
-        if (entry.first == spelling) {
-            return entry.second;
-        }
-    }
-    const std::uint32_t fresh = builtin::kFirstUserNameId + static_cast<std::uint32_t>(table.size());
-    table.emplace_back(spelling, fresh);
-    return fresh;
-}
-
-constexpr std::size_t kFixtureArenaBytes = 1U << 22U;
-constexpr std::size_t kBudgetArenaBytes = 1U << 25U;
-constexpr std::uint32_t kBudgetLetCount = core::k_max_instantiations + 1U;
-
-struct Fixture {
-    std::vector<std::byte> storage{};
-    core::BumpArena arena{};
-    core::CountingSink sink{};
-
-    explicit Fixture(std::size_t bytes = kFixtureArenaBytes) : storage(bytes) {
-        arena.reserve(std::span<std::byte>(storage.data(), storage.size()));
-    }
-
-    [[nodiscard]] auto seen(core::DiagId id) const -> bool {
-        for (const core::Diagnostic& diagnostic : sink.diagnostics()) {
-            if (diagnostic.id == id) {
-                return true;
-            }
-        }
-        return false;
-    }
-};
-
-template <typename T>
-auto pointer_array(core::BumpArena& arena, const std::vector<T*>& items) noexcept -> T** {
-    if (items.empty()) {
-        return nullptr;
-    }
-    auto** out = static_cast<T**>(arena.allocate(items.size() * sizeof(T*), alignof(T*)));
-    for (std::size_t index = 0U; index < items.size(); index += 1U) {
-        out[index] = items[index];
-    }
-    return out;
-}
-
-// --- type expressions.
-
-auto t_path(core::BumpArena& arena, std::uint32_t name) -> ast::TypeExpr* {
-    ast::TypeExpr* type = arena.make<ast::TypeExpr>();
-    type->kind = ast::NodeKind::type_path;
-    type->name_id = name;
-    return type;
-}
-
-auto t_generic(core::BumpArena& arena, std::uint32_t name, const std::vector<ast::TypeExpr*>& args) -> ast::TypeExpr* {
-    ast::TypeExpr* type = arena.make<ast::TypeExpr>();
-    type->kind = ast::NodeKind::type_generic;
-    type->name_id = name;
-    type->args = pointer_array(arena, args);
-    type->arg_count = static_cast<std::uint32_t>(args.size());
-    return type;
-}
-
-auto t_ref(core::BumpArena& arena, ast::TypeExpr* element, bool is_mut) -> ast::TypeExpr* {
-    ast::TypeExpr* type = arena.make<ast::TypeExpr>();
-    type->kind = ast::NodeKind::type_ref;
-    type->element = element;
-    type->is_mut = is_mut;
-    return type;
-}
-
-auto t_array(core::BumpArena& arena, ast::TypeExpr* element, std::uint64_t length) -> ast::TypeExpr* {
-    ast::TypeExpr* type = arena.make<ast::TypeExpr>();
-    type->kind = ast::NodeKind::type_array;
-    type->element = element;
-    type->const_value = length;
-    return type;
-}
-
-auto t_tuple(core::BumpArena& arena, const std::vector<ast::TypeExpr*>& elements) -> ast::TypeExpr* {
-    ast::TypeExpr* type = arena.make<ast::TypeExpr>();
-    type->kind = ast::NodeKind::type_tuple;
-    type->args = pointer_array(arena, elements);
-    type->arg_count = static_cast<std::uint32_t>(elements.size());
-    return type;
-}
-
-auto t_fn(core::BumpArena& arena, ast::TypeExpr* result, const std::vector<ast::TypeExpr*>& params) -> ast::TypeExpr* {
-    ast::TypeExpr* type = arena.make<ast::TypeExpr>();
-    type->kind = ast::NodeKind::type_fn_ptr;
-    type->element = result;
-    type->args = pointer_array(arena, params);
-    type->arg_count = static_cast<std::uint32_t>(params.size());
-    return type;
-}
-
-// --- expressions.
-
-auto e_node(core::BumpArena& arena, ast::NodeKind kind) -> ast::Expr* {
-    ast::Expr* expr = arena.make<ast::Expr>();
-    expr->kind = kind;
-    return expr;
-}
-
-auto e_literal(core::BumpArena& arena, std::uint64_t value, std::uint32_t suffix_id) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_literal);
-    expr->literal_kind = builtin::kLiteralBaseInteger | (suffix_id << builtin::kLiteralKindShift);
-    expr->integer_value = value;
-    return expr;
-}
-
-auto e_bool(core::BumpArena& arena, bool value) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_literal);
-    expr->literal_kind = value ? builtin::kLiteralBaseTrue : builtin::kLiteralBaseFalse;
-    return expr;
-}
-
-auto e_null(core::BumpArena& arena) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_literal);
-    expr->literal_kind = builtin::kLiteralBaseNull;
-    return expr;
-}
-
-auto e_ident(core::BumpArena& arena, std::uint32_t name_id) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_ident);
-    expr->name_id = name_id;
-    return expr;
-}
-
-auto e_binary(core::BumpArena& arena, ast::BinaryOp op, ast::Expr* lhs, ast::Expr* rhs) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_binary);
-    expr->binary_op = static_cast<std::uint8_t>(op);
-    expr->lhs = lhs;
-    expr->rhs = rhs;
-    return expr;
-}
-
-auto e_call(core::BumpArena& arena, ast::Expr* callee, const std::vector<ast::Expr*>& args) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_call);
-    expr->callee = callee;
-    expr->args = pointer_array(arena, args);
-    expr->arg_count = static_cast<std::uint32_t>(args.size());
-    return expr;
-}
-
-auto e_call_named(core::BumpArena& arena, std::uint32_t callee_id, const std::vector<ast::Expr*>& args) -> ast::Expr* {
-    return e_call(arena, e_ident(arena, callee_id), args);
-}
-
-auto e_generic_call(core::BumpArena& arena, std::uint32_t callee_id, const std::vector<ast::Expr*>& args,
-                    const std::vector<ast::TypeExpr*>& generic_args) -> ast::Expr* {
-    ast::Expr* expr = e_call_named(arena, callee_id, args);
-    expr->as_type = t_generic(arena, callee_id, generic_args);
-    return expr;
-}
-
-auto e_method(core::BumpArena& arena, ast::Expr* receiver, std::uint32_t method_id,
-              const std::vector<ast::Expr*>& args) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_method_call);
-    expr->callee = receiver;
-    expr->name_id = method_id;
-    expr->args = pointer_array(arena, args);
-    expr->arg_count = static_cast<std::uint32_t>(args.size());
-    return expr;
-}
-
-// Conversion methods carry their target type as the explicit generic argument.
-auto e_conversion(core::BumpArena& arena, ast::Expr* receiver, std::uint32_t method_id,
-                  ast::TypeExpr* target) -> ast::Expr* {
-    ast::Expr* expr = e_method(arena, receiver, method_id, {});
-    expr->as_type = target;
-    return expr;
-}
-
-auto e_field(core::BumpArena& arena, ast::Expr* base, std::uint32_t field_id) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_field);
-    expr->lhs = base;
-    expr->name_id = field_id;
-    return expr;
-}
-
-auto e_index(core::BumpArena& arena, ast::Expr* base, ast::Expr* index) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_index);
-    expr->lhs = base;
-    expr->rhs = index;
-    return expr;
-}
-
-auto e_unary(core::BumpArena& arena, ast::UnaryOp op, ast::Expr* operand) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_unary);
-    expr->unary_op = static_cast<std::uint8_t>(op);
-    expr->lhs = operand;
-    return expr;
-}
-
-auto e_return(core::BumpArena& arena, ast::Expr* value) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_return);
-    expr->lhs = value;
-    return expr;
-}
-
-auto e_unsafe_block(core::BumpArena& arena, ast::Block* body) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_unsafe);
-    expr->body = body;
-    return expr;
-}
-
-auto e_question(core::BumpArena& arena, ast::Expr* operand) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_question);
-    expr->lhs = operand;
-    return expr;
-}
-
-auto e_struct_literal(core::BumpArena& arena, std::uint32_t struct_id,
-                      const std::vector<std::pair<std::uint32_t, ast::Expr*>>& fields) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_struct);
-    expr->name_id = struct_id;
-    std::vector<ast::Expr*> args{};
-    for (const std::pair<std::uint32_t, ast::Expr*>& field : fields) {
-        ast::Expr* pair = e_node(arena, ast::NodeKind::expr_assign);
-        pair->lhs = e_ident(arena, field.first);
-        pair->rhs = field.second;
-        args.push_back(pair);
-    }
-    expr->args = pointer_array(arena, args);
-    expr->arg_count = static_cast<std::uint32_t>(args.size());
-    return expr;
-}
-
-auto e_tuple(core::BumpArena& arena, const std::vector<ast::Expr*>& elements) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_tuple);
-    expr->args = pointer_array(arena, elements);
-    expr->arg_count = static_cast<std::uint32_t>(elements.size());
-    return expr;
-}
-
-auto e_array(core::BumpArena& arena, const std::vector<ast::Expr*>& elements) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_array);
-    expr->args = pointer_array(arena, elements);
-    expr->arg_count = static_cast<std::uint32_t>(elements.size());
-    return expr;
-}
-
-auto e_match(core::BumpArena& arena, ast::Expr* scrutinee,
-             const std::vector<std::pair<ast::Pattern*, ast::Expr*>>& arms) -> ast::Expr* {
-    ast::Expr* expr = e_node(arena, ast::NodeKind::expr_match);
-    expr->lhs = scrutinee;
-    std::vector<ast::MatchArm*> arm_nodes{};
-    for (const std::pair<ast::Pattern*, ast::Expr*>& arm : arms) {
-        ast::MatchArm* node = arena.make<ast::MatchArm>();
-        node->pattern = arm.first;
-        node->body = arm.second;
-        arm_nodes.push_back(node);
-    }
-    expr->arms = pointer_array(arena, arm_nodes);
-    expr->arm_count = static_cast<std::uint32_t>(arm_nodes.size());
-    return expr;
-}
-
-// --- patterns.
-
-auto p_wildcard(core::BumpArena& arena) -> ast::Pattern* {
-    ast::Pattern* pattern = arena.make<ast::Pattern>();
-    pattern->kind = ast::NodeKind::pattern_wildcard;
-    return pattern;
-}
-
-auto p_binding(core::BumpArena& arena, std::uint32_t name_id, bool is_mut = false) -> ast::Pattern* {
-    ast::Pattern* pattern = arena.make<ast::Pattern>();
-    pattern->kind = ast::NodeKind::pattern_binding;
-    pattern->name_id = name_id;
-    pattern->is_mut = is_mut;
-    return pattern;
-}
-
-auto p_path(core::BumpArena& arena, std::uint32_t variant_id) -> ast::Pattern* {
-    ast::Pattern* pattern = arena.make<ast::Pattern>();
-    pattern->kind = ast::NodeKind::pattern_path;
-    pattern->name_id = variant_id;
-    return pattern;
-}
-
-auto p_struct(core::BumpArena& arena, const std::vector<std::pair<std::uint32_t, ast::Pattern*>>& fields) -> ast::Pattern* {
-    ast::Pattern* pattern = arena.make<ast::Pattern>();
-    pattern->kind = ast::NodeKind::pattern_struct;
-    std::vector<ast::Pattern*> subs{};
-    std::vector<std::uint32_t> names{};
-    for (const std::pair<std::uint32_t, ast::Pattern*>& field : fields) {
-        names.push_back(field.first);
-        subs.push_back(field.second);
-    }
-    pattern->fields = pointer_array(arena, subs);
-    pattern->field_count = static_cast<std::uint32_t>(subs.size());
-    if (!names.empty()) {
-        auto* stored = static_cast<std::uint32_t*>(arena.allocate(names.size() * sizeof(std::uint32_t), alignof(std::uint32_t)));
-        for (std::size_t index = 0U; index < names.size(); index += 1U) {
-            stored[index] = names[index];
-        }
-        pattern->field_names = stored;
-    }
-    return pattern;
-}
-
-// --- statements and declarations.
-
-auto s_block(core::BumpArena& arena, const std::vector<ast::Node*>& statements,
-             ast::Expr* tail = nullptr) -> ast::Block* {
-    ast::Block* block = arena.make<ast::Block>();
-    block->kind = ast::NodeKind::block;
-    block->statements = pointer_array(arena, statements);
-    block->statement_count = static_cast<std::uint32_t>(statements.size());
-    block->tail_expr = tail;
-    return block;
-}
-
-auto s_let(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* declared,
-           ast::Expr* initializer, bool is_mut = false) -> ast::Node* {
-    ast::VarDecl* decl = arena.make<ast::VarDecl>();
-    decl->kind = ast::NodeKind::var_decl;
-    decl->name_id = name_id;
-    decl->declared_type = declared;
-    decl->initializer = initializer;
-    decl->is_mut = is_mut;
-    return decl;
-}
-
-auto s_let_pattern(core::BumpArena& arena, ast::Pattern* pattern, ast::TypeExpr* declared,
-                   ast::Expr* initializer) -> ast::Node* {
-    ast::VarDecl* decl = arena.make<ast::VarDecl>();
-    decl->kind = ast::NodeKind::var_decl;
-    decl->pattern = pattern;
-    decl->declared_type = declared;
-    decl->initializer = initializer;
-    return decl;
-}
-
-auto d_param(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* type, bool is_mut = false) -> ast::Param* {
-    ast::Param* param = arena.make<ast::Param>();
-    param->kind = ast::NodeKind::param;
-    param->name_id = name_id;
-    param->type = type;
-    param->is_mut = is_mut;
-    return param;
-}
-
-auto d_self_param(core::BumpArena& arena) -> ast::Param* {
-    ast::Param* param = arena.make<ast::Param>();
-    param->kind = ast::NodeKind::param;
-    param->name_id = builtin::kValueSelf;
-    param->is_self = true;
-    return param;
-}
-
-auto d_generic(core::BumpArena& arena, std::uint32_t name_id,
-               const std::vector<ast::TypeExpr*>& bounds = {}, bool is_const = false) -> ast::GenericParam* {
-    ast::GenericParam* param = arena.make<ast::GenericParam>();
-    param->kind = ast::NodeKind::param;
-    param->name_id = name_id;
-    param->bounds = pointer_array(arena, bounds);
-    param->bound_count = static_cast<std::uint32_t>(bounds.size());
-    param->is_const = is_const;
-    return param;
-}
-
-auto d_fn(core::BumpArena& arena, std::uint32_t name_id, const std::vector<ast::Param*>& params,
-          ast::TypeExpr* return_type, ast::Block* body, std::uint32_t effects_mask = 0U,
-          bool is_extern = false, const std::vector<ast::GenericParam*>& generics = {}) -> ast::Node* {
-    ast::FnDecl* decl = arena.make<ast::FnDecl>();
-    decl->kind = ast::NodeKind::function_decl;
-    decl->name_id = name_id;
-    decl->params = pointer_array(arena, params);
-    decl->param_count = static_cast<std::uint32_t>(params.size());
-    decl->return_type = return_type;
-    decl->generics = pointer_array(arena, generics);
-    decl->generic_count = static_cast<std::uint32_t>(generics.size());
-    decl->body = body;
-    decl->effects_mask = effects_mask;
-    decl->is_extern = is_extern;
-    return decl;
-}
-
-auto d_field(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* type) -> ast::Field* {
-    ast::Field* field = arena.make<ast::Field>();
-    field->kind = ast::NodeKind::field;
-    field->name_id = name_id;
-    field->type = type;
-    return field;
-}
-
-auto d_copy_attribute(core::BumpArena& arena) -> ast::AttributeList {
-    ast::Attribute* attribute = arena.make<ast::Attribute>();
-    attribute->kind = ast::NodeKind::module;
-    attribute->name_id = builtin::kAttrCopy;
-    ast::AttributeList list{};
-    auto** items = static_cast<ast::Attribute**>(arena.allocate(sizeof(ast::Attribute*), alignof(ast::Attribute*)));
-    items[0] = attribute;
-    list.items = items;
-    list.count = 1U;
-    return list;
-}
-
-auto d_struct(core::BumpArena& arena, std::uint32_t name_id,
-              const std::vector<std::pair<std::uint32_t, ast::TypeExpr*>>& fields,
-              bool is_copy = false, bool is_tuple = false) -> ast::Node* {
-    ast::StructDecl* decl = arena.make<ast::StructDecl>();
-    decl->kind = ast::NodeKind::struct_decl;
-    decl->name_id = name_id;
-    std::vector<ast::Field*> field_nodes{};
-    for (const std::pair<std::uint32_t, ast::TypeExpr*>& field : fields) {
-        field_nodes.push_back(d_field(arena, field.first, field.second));
-    }
-    decl->fields = pointer_array(arena, field_nodes);
-    decl->field_count = static_cast<std::uint32_t>(field_nodes.size());
-    decl->is_tuple_struct = is_tuple;
-    if (is_copy) {
-        decl->attributes = d_copy_attribute(arena);
-    }
-    return decl;
-}
-
-auto d_variant(core::BumpArena& arena, std::uint32_t name_id,
-               const std::vector<ast::TypeExpr*>& payloads) -> ast::EnumVariant* {
-    ast::EnumVariant* variant = arena.make<ast::EnumVariant>();
-    variant->kind = ast::NodeKind::enum_variant;
-    variant->name_id = name_id;
-    variant->payload_types = pointer_array(arena, payloads);
-    variant->payload_count = static_cast<std::uint32_t>(payloads.size());
-    return variant;
-}
-
-auto d_enum(core::BumpArena& arena, std::uint32_t name_id,
-            const std::vector<ast::EnumVariant*>& variants,
-            const std::vector<ast::GenericParam*>& generics = {}) -> ast::Node* {
-    ast::EnumDecl* decl = arena.make<ast::EnumDecl>();
-    decl->kind = ast::NodeKind::enum_decl;
-    decl->name_id = name_id;
-    decl->variants = pointer_array(arena, variants);
-    decl->variant_count = static_cast<std::uint32_t>(variants.size());
-    decl->generics = pointer_array(arena, generics);
-    decl->generic_count = static_cast<std::uint32_t>(generics.size());
-    return decl;
-}
-
-auto d_alias(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* target) -> ast::Node* {
-    ast::TypeAliasDecl* decl = arena.make<ast::TypeAliasDecl>();
-    decl->kind = ast::NodeKind::type_alias;
-    decl->name_id = name_id;
-    decl->target = target;
-    return decl;
-}
-
-auto d_impl(core::BumpArena& arena, std::uint32_t trait_id, ast::TypeExpr* target,
-            const std::vector<ast::Node*>& methods) -> ast::Node* {
-    ast::ImplDecl* decl = arena.make<ast::ImplDecl>();
-    decl->kind = ast::NodeKind::impl_decl;
-    decl->trait_name_id = trait_id;
-    decl->target_type = target;
-    decl->has_trait = trait_id != 0U;
-    std::vector<ast::FnDecl*> method_decls{};
-    for (ast::Node* method : methods) {
-        method_decls.push_back(static_cast<ast::FnDecl*>(method));
-    }
-    decl->methods = pointer_array(arena, method_decls);
-    decl->method_count = static_cast<std::uint32_t>(method_decls.size());
-    return decl;
-}
-
-auto d_trait(core::BumpArena& arena, std::uint32_t name_id) -> ast::Node* {
-    ast::TraitDecl* decl = arena.make<ast::TraitDecl>();
-    decl->kind = ast::NodeKind::trait_decl;
-    decl->name_id = name_id;
-    return decl;
-}
-
-auto d_mod(core::BumpArena& arena, std::uint32_t name_id, const std::vector<ast::Node*>& items) -> ast::Node* {
-    ast::ModDecl* decl = arena.make<ast::ModDecl>();
-    decl->kind = ast::NodeKind::mod_decl;
-    decl->name_id = name_id;
-    decl->items = pointer_array(arena, items);
-    decl->item_count = static_cast<std::uint32_t>(items.size());
-    return decl;
-}
-
-auto d_const(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* declared, ast::Expr* init) -> ast::Node* {
-    ast::VarDecl* decl = arena.make<ast::VarDecl>();
-    decl->kind = ast::NodeKind::const_decl;
-    decl->name_id = name_id;
-    decl->declared_type = declared;
-    decl->initializer = init;
-    decl->is_const = true;
-    return decl;
-}
-
-auto d_static(core::BumpArena& arena, std::uint32_t name_id, ast::TypeExpr* declared, ast::Expr* init) -> ast::Node* {
-    ast::VarDecl* decl = arena.make<ast::VarDecl>();
-    decl->kind = ast::NodeKind::static_decl;
-    decl->name_id = name_id;
-    decl->declared_type = declared;
-    decl->initializer = init;
-    decl->is_static = true;
-    return decl;
-}
-
-auto make_module(core::BumpArena& arena, const std::vector<ast::Node*>& items) -> ast::Module* {
-    ast::Module* module = arena.make<ast::Module>();
-    module->kind = ast::NodeKind::module;
-    module->items = pointer_array(arena, items);
-    module->item_count = static_cast<std::uint32_t>(items.size());
-    return module;
-}
-
-// --- verdicts.
-
-auto expect_accept(Fixture& fixture, ast::Module& module) -> void {
-    sema::TypeChecker checker(fixture.arena, fixture.sink);
-    const bool accepted = checker.check(module);
-    if (!accepted || !fixture.sink.diagnostics().empty()) {
-        for (const core::Diagnostic& diagnostic : fixture.sink.diagnostics()) {
-            std::printf("      unexpected diag id=%u\n", static_cast<unsigned>(diagnostic.id));
-        }
-    }
-    assert(accepted);
-    assert(checker.error_count() == 0U);
-    assert(fixture.sink.diagnostics().empty());
-}
-
-auto expect_reject(Fixture& fixture, ast::Module& module, core::DiagId id) -> void {
-    sema::TypeChecker checker(fixture.arena, fixture.sink);
-    const bool accepted = checker.check(module);
-    if (accepted || !fixture.seen(id)) {
-        for (const core::Diagnostic& diagnostic : fixture.sink.diagnostics()) {
-            std::printf("      expected id=%u, saw id=%u\n", static_cast<unsigned>(id),
-                        static_cast<unsigned>(diagnostic.id));
-        }
-    }
-    assert(!accepted);
-    assert(fixture.seen(id));
-}
-
-// Shorthand primitive type ids.
-auto t_unit(core::BumpArena& arena) -> ast::TypeExpr* {
-    ast::TypeExpr* type = arena.make<ast::TypeExpr>();
-    type->kind = ast::NodeKind::type_unit;
-    return type;
-}
-
-auto u32_type(core::BumpArena& arena) -> ast::TypeExpr* { return t_path(arena, builtin::kTypeU32); }
-auto u64_type(core::BumpArena& arena) -> ast::TypeExpr* { return t_path(arena, builtin::kTypeU64); }
-auto u8_type(core::BumpArena& arena) -> ast::TypeExpr* { return t_path(arena, builtin::kTypeU8); }
-auto i32_type(core::BumpArena& arena) -> ast::TypeExpr* { return t_path(arena, builtin::kTypeI32); }
-auto f32_type(core::BumpArena& arena) -> ast::TypeExpr* { return t_path(arena, builtin::kTypeF32); }
-
-auto e_u32(core::BumpArena& arena, std::uint64_t value) -> ast::Expr* { return e_literal(arena, value, builtin::kTypeU32); }
-auto e_u64(core::BumpArena& arena, std::uint64_t value) -> ast::Expr* { return e_literal(arena, value, builtin::kTypeU64); }
-auto e_u8(core::BumpArena& arena, std::uint64_t value) -> ast::Expr* { return e_literal(arena, value, builtin::kTypeU8); }
-auto e_f32(core::BumpArena& arena, std::uint64_t value) -> ast::Expr* { return e_literal(arena, value, builtin::kTypeF32); }
-
-// ---------------------------------------------------------------------------
-// Cases.
-// ---------------------------------------------------------------------------
-
-// CEP:WHAT: Fully annotated declarations, calls, and assignments are accepted.
+using namespace tether::sema_test;
+
+// --- Cases.
+
+// CEP:ID: TEST-200
+// CEP:WHAT: Fully annotated declarations, calls, and assignments are accepted end to end.
+// CEP:WHY: Pins the acceptance baseline of TTH-003 explicit typing: a two-parameter u32 function, a typed let, and its call site must all check with zero diagnostics.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_accept aborts if check() rejects the module or any diagnostic reaches the sink.
+// CEP:ASSUMES: user_id hands out distinct ids for add, main, a, b, and x above kFirstUserNameId.
+// CEP:COST: one fixture arena and a handful of AST nodes.
+// CEP:EVIDENCE: the pass line "explicit_decls_accept" printed by this program's main.
 void case_explicit_decls_accept() {
     Fixture fx;
     const std::uint32_t add = user_id("add");
@@ -617,7 +49,13 @@ void case_explicit_decls_accept() {
     expect_accept(fx, *make_module(fx.arena, {add_fn, main_fn}));
 }
 
-// CEP:WHAT: A let without an annotation is rejected even with a fully typed initializer.
+// CEP:WHAT: A let without a type annotation is rejected even when the initializer is a fully typed literal.
+// CEP:WHY: TTH-003 forbids inference at bindings, so the rejection must name type_no_inference instead of degrading into a different diagnostic.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the module is rejected with exactly type_no_inference.
+// CEP:ASSUMES: a null declared_type on the VarDecl is the AST shape of an annotation-free let.
+// CEP:COST: one fixture and one module check.
+// CEP:EVIDENCE: the pass line "missing_type_reject" printed by this program's main.
 void case_missing_type_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -627,7 +65,13 @@ void case_missing_type_reject() {
     expect_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::type_no_inference);
 }
 
-// CEP:WHAT: Returning a value from a function with no return annotation is rejected.
+// CEP:WHAT: Returning a value from a function declared without a return type is rejected.
+// CEP:WHY: A missing return annotation means unit under TTH-003, so the u32 return value must fail as type_mismatch.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless check() rejects with type_mismatch.
+// CEP:ASSUMES: a null return_type on the FnDecl is the AST shape of an unannotated function.
+// CEP:COST: one fixture and one module check.
+// CEP:EVIDENCE: the pass line "missing_return_type_reject" printed by this program's main.
 void case_missing_return_type_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -636,7 +80,13 @@ void case_missing_return_type_reject() {
     expect_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::type_mismatch);
 }
 
-// CEP:WHAT: Signed-to-unsigned assignment is rejected as an implicit conversion.
+// CEP:WHAT: Assigning an i32 literal to a u32 binding is rejected as an implicit conversion.
+// CEP:WHY: TTH-007 allows no signedness crossing without an explicit conversion method, so the binding must name type_implicit_conversion.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: e_literal with the builtin::kTypeI32 suffix models a source-level i32 literal.
+// CEP:COST: one fixture and one module check.
+// CEP:EVIDENCE: the pass line "signed_unsigned_assign_reject" printed by this program's main.
 void case_signed_unsigned_assign_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -646,7 +96,13 @@ void case_signed_unsigned_assign_reject() {
     expect_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::type_implicit_conversion);
 }
 
-// CEP:WHAT: Type aliases resolve transparently to their target for assignment and calls.
+// CEP:WHAT: A type alias resolves transparently to its target for binding and initialization.
+// CEP:WHY: TTH-003 aliases are spelling-level, so a Width alias of u32 must accept a u32 initializer.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_accept aborts if the alias path fails to resolve or any diagnostic is emitted.
+// CEP:ASSUMES: the alias is declared before the function that uses it in module item order.
+// CEP:COST: one fixture, one alias node, one function.
+// CEP:EVIDENCE: the pass line "alias_transparent_accept" printed by this program's main.
 void case_alias_transparent_accept() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -658,7 +114,14 @@ void case_alias_transparent_accept() {
     expect_accept(fx, *make_module(fx.arena, {alias, main_fn}));
 }
 
-// CEP:WHAT: Newtype-style structs with identical payloads remain distinct nominals.
+// CEP:ID: TEST-201
+// CEP:WHAT: Two single-field tuple structs with identical payload types stay distinct nominals.
+// CEP:WHY: TTH-003 nominal typing: Meters and Feet must not unify even though both wrap f32 and derive Copy.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless binding a Meters value as Feet fails with type_mismatch.
+// CEP:ASSUMES: both structs are copy tuple structs so the attribute is constant across the pair.
+// CEP:COST: two struct declarations and one rejection fixture.
+// CEP:EVIDENCE: the pass line "newtype_distinct_reject" printed by this program's main.
 void case_newtype_distinct_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -676,7 +139,13 @@ void case_newtype_distinct_reject() {
     expect_reject(fx, *make_module(fx.arena, {meters_struct, feet_struct, main_fn}), core::DiagId::type_mismatch);
 }
 
-// CEP:WHAT: Tuples compare structurally; equal element types are the same type.
+// CEP:WHAT: Tuples compare structurally, so a (u32, bool) binding accepts a tuple expression of the same element types.
+// CEP:WHY: TTH-003 makes tuples the one structural composite; this pins the contrast with the nominal struct cases.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_accept aborts if element-wise unification fails or any diagnostic is emitted.
+// CEP:ASSUMES: e_bool builds the bool literal with the builtin bool literal kind.
+// CEP:COST: one fixture and a two-element tuple.
+// CEP:EVIDENCE: the pass line "tuple_structural_accept" printed by this program's main.
 void case_tuple_structural_accept() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -688,7 +157,14 @@ void case_tuple_structural_accept() {
     expect_accept(fx, *make_module(fx.arena, {main_fn}));
 }
 
-// CEP:WHAT: Named structs with identical field lists remain distinct nominals.
+// CEP:ID: TEST-202
+// CEP:WHAT: Named structs with identical field lists stay distinct nominals.
+// CEP:WHY: TTH-003: PointA and PointB with the same x/y u32 fields must not unify, because structural equality is reserved for tuples.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless binding a PointA value as PointB fails with type_mismatch.
+// CEP:ASSUMES: both structs derive Copy so the attribute plays no role in the rejection.
+// CEP:COST: two struct declarations and one rejection fixture.
+// CEP:EVIDENCE: the pass line "identical_field_structs_reject" printed by this program's main.
 void case_identical_field_structs_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -707,7 +183,14 @@ void case_identical_field_structs_reject() {
     expect_reject(fx, *make_module(fx.arena, {first, second, main_fn}), core::DiagId::type_mismatch);
 }
 
-// CEP:WHAT: A generic type used without its explicit arguments is rejected.
+// CEP:ID: TEST-203
+// CEP:WHAT: A generic struct type used without its explicit arguments is rejected.
+// CEP:WHY: TTH-003 explicit instantiation: Box declared with parameter T must be spelled Box<...>, so the bare path must fail with type_generic_argument_required.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: the generic parameter list is attached to the StructDecl directly because d_struct takes no generic parameters.
+// CEP:COST: one struct with one generic parameter and one rejection fixture.
+// CEP:EVIDENCE: the pass line "missing_generic_args_reject" printed by this program's main.
 void case_missing_generic_args_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -723,7 +206,13 @@ void case_missing_generic_args_reject() {
     expect_reject(fx, *make_module(fx.arena, {box_struct, main_fn}), core::DiagId::type_generic_argument_required);
 }
 
-// CEP:WHAT: An unknown type name is rejected.
+// CEP:WHAT: A binding annotated with an undeclared type name is rejected.
+// CEP:WHY: Name resolution must reject the Bogus path with type_unknown before any unification is attempted.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: no module item declares the name Bogus.
+// CEP:COST: one fixture and one module check.
+// CEP:EVIDENCE: the pass line "unknown_type_reject" printed by this program's main.
 void case_unknown_type_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -734,7 +223,14 @@ void case_unknown_type_reject() {
     expect_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::type_unknown);
 }
 
-// CEP:WHAT: A generic call with explicit arguments checks the declared bounds; without the impl the bound is unsatisfied.
+// CEP:ID: TEST-204
+// CEP:WHAT: A generic call with explicit arguments checks the declared trait bound; with the impl present it is accepted and without it the bound fails.
+// CEP:WHY: TTH-015 generic dispatch: loudest<T: Shout> must verify Cat: Shout through the impl table, so the missing impl must surface as a rejection.
+// CEP:STATUS: complete
+// CEP:FAILURE: the accepting fixture aborts on any diagnostic; the rejecting fixture aborts unless type_mismatch is observed.
+// CEP:ASSUMES: trait, struct, impl, and function names intern to one stable id set across both fixtures.
+// CEP:COST: two full fixtures, one per verdict.
+// CEP:EVIDENCE: the pass line "unchecked_generic_bound_reject" printed by this program's main.
 void case_unchecked_generic_bound_reject() {
     const std::uint32_t main = user_id("main");
     const std::uint32_t shout = user_id("Shout");
@@ -777,7 +273,13 @@ void case_unchecked_generic_bound_reject() {
                   core::DiagId::type_mismatch);
 }
 
-// CEP:WHAT: Two impls of the same trait for the same target are rejected.
+// CEP:WHAT: Two impls of the same trait for the same target type are rejected.
+// CEP:WHY: TTH-015 coherence: the duplicate registration must be rejected with name_duplicate.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: both impl blocks are empty, so only the registration clash can fail.
+// CEP:COST: one trait, one struct, two impls, one fixture.
+// CEP:EVIDENCE: the pass line "duplicate_impl_reject" printed by this program's main.
 void case_duplicate_impl_reject() {
     Fixture fx;
     const std::uint32_t shout = user_id("Shout");
@@ -789,118 +291,14 @@ void case_duplicate_impl_reject() {
     expect_reject(fx, *make_module(fx.arena, {trait, cat_struct, first, second}), core::DiagId::name_duplicate);
 }
 
-// CEP:WHAT: copy() requires a trivially-copyable or #[derive(Copy)] type.
-void case_copy_non_copy_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t buffer = user_id("Buffer");
-    const std::uint32_t data = user_id("data");
-    const std::uint32_t buf = user_id("buf");
-    const std::uint32_t copied = user_id("copied");
-    ast::Node* buffer_struct = d_struct(fx.arena, buffer, {{data, u32_type(fx.arena)}});
-    ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena),
-                              s_block(fx.arena, {s_let(fx.arena, buf, t_path(fx.arena, buffer),
-                                                       e_struct_literal(fx.arena, buffer, {{data, e_u32(fx.arena, 1U)}})),
-                                                 s_let(fx.arena, copied, t_path(fx.arena, buffer),
-                                                       e_call_named(fx.arena, builtin::kFnCopy, {e_ident(fx.arena, buf)}))}));
-    expect_reject(fx, *make_module(fx.arena, {buffer_struct, main_fn}), core::DiagId::type_mismatch);
-
-    Fixture trivial;
-    const std::uint32_t y = user_id("y");
-    ast::Node* accept_fn = d_fn(trivial.arena, main, {}, t_unit(trivial.arena),
-                                s_block(trivial.arena, {s_let(trivial.arena, y, u32_type(trivial.arena),
-                                                              e_call_named(trivial.arena, builtin::kFnCopy, {e_u32(trivial.arena, 5U)}))}));
-    expect_accept(trivial, *make_module(trivial.arena, {accept_fn}));
-}
-
-// CEP:WHAT: borrow/borrow_mut/reborrow/reborrow_mut produce reference types and end_borrow ends them.
-void case_borrow_family_accept() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    const std::uint32_t shared = user_id("r");
-    const std::uint32_t mutable_ref = user_id("m");
-    const std::uint32_t shared2 = user_id("r2");
-    const std::uint32_t mutable_ref2 = user_id("m2");
-    ast::TypeExpr* shared_ref = t_ref(fx.arena, u32_type(fx.arena), false);
-    ast::TypeExpr* mutable_ref_type = t_ref(fx.arena, u32_type(fx.arena), true);
-    std::vector<ast::Node*> statements{
-        s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U), true),
-        s_let(fx.arena, shared, shared_ref, e_call_named(fx.arena, builtin::kFnBorrow, {e_ident(fx.arena, x)})),
-        s_let(fx.arena, mutable_ref, mutable_ref_type, e_call_named(fx.arena, builtin::kFnBorrowMut, {e_ident(fx.arena, x)})),
-        s_let(fx.arena, shared2, shared_ref, e_call_named(fx.arena, builtin::kFnReborrow, {e_ident(fx.arena, shared)})),
-        s_let(fx.arena, mutable_ref2, mutable_ref_type, e_call_named(fx.arena, builtin::kFnReborrowMut, {e_ident(fx.arena, mutable_ref)})),
-        e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, shared)}),
-        e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, mutable_ref)}),
-    };
-    ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_accept(fx, *make_module(fx.arena, {main_fn}));
-}
-
-// CEP:WHAT: end_borrow consumes a reference, not an owned value.
-void case_end_borrow_reject() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena),
-                              s_block(fx.arena, {s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 1U)),
-                                                 e_call_named(fx.arena, builtin::kFnEndBorrow, {e_ident(fx.arena, x)})}));
-    expect_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::type_mismatch);
-}
-
-// CEP:WHAT: checked_ and wrapping_ arithmetic methods typecheck against the operand type.
-void case_checked_wrapping_arith_accept() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t x = user_id("x");
-    const std::uint32_t y = user_id("y");
-    const std::uint32_t z = user_id("z");
-    const std::uint32_t w = user_id("w");
-    const std::uint32_t checked_add = builtin::arith_method_id(builtin::kArithPrefixChecked, builtin::kArithOpAdd);
-    const std::uint32_t wrapping_add = builtin::arith_method_id(builtin::kArithPrefixWrapping, builtin::kArithOpAdd);
-    const std::uint32_t saturating_mul = builtin::arith_method_id(builtin::kArithPrefixSaturating, builtin::kArithOpMul);
-    const std::uint32_t overflowing_sub = builtin::arith_method_id(builtin::kArithPrefixOverflowing, builtin::kArithOpSub);
-    ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena),
-                              s_block(fx.arena, {s_let(fx.arena, x, u32_type(fx.arena), e_u32(fx.arena, 4U)),
-                                                 s_let(fx.arena, y, u32_type(fx.arena), e_u32(fx.arena, 5U)),
-                                                 s_let(fx.arena, z, u32_type(fx.arena), e_method(fx.arena, e_ident(fx.arena, x), checked_add, {e_ident(fx.arena, y)})),
-                                                 s_let(fx.arena, w, u32_type(fx.arena), e_method(fx.arena, e_ident(fx.arena, x), wrapping_add, {e_ident(fx.arena, y)})),
-                                                 s_let(fx.arena, user_id("s"), u32_type(fx.arena), e_method(fx.arena, e_ident(fx.arena, x), saturating_mul, {e_ident(fx.arena, y)})),
-                                                 s_let(fx.arena, user_id("o"), u32_type(fx.arena), e_method(fx.arena, e_ident(fx.arena, y), overflowing_sub, {e_ident(fx.arena, x)}))}));
-    expect_accept(fx, *make_module(fx.arena, {main_fn}));
-}
-
-// CEP:WHAT: Explicit conversion methods accept their legal source/target combinations and reject the rest.
-void case_conversion_method_typing() {
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t big = user_id("big");
-    const std::uint32_t small = user_id("small");
-    const std::uint32_t narrowed = user_id("narrowed");
-    const std::uint32_t widened = user_id("widened");
-    const std::uint32_t checked = user_id("checked");
-
-    Fixture accepting;
-    std::vector<ast::Node*> statements{
-        s_let(accepting.arena, big, u64_type(accepting.arena), e_u64(accepting.arena, 300U)),
-        s_let(accepting.arena, small, u8_type(accepting.arena),
-              e_conversion(accepting.arena, e_ident(accepting.arena, big), builtin::kMethodTruncInto, u8_type(accepting.arena))),
-        s_let(accepting.arena, widened, u64_type(accepting.arena),
-              e_conversion(accepting.arena, e_ident(accepting.arena, small), builtin::kMethodFrom, u64_type(accepting.arena))),
-        s_let(accepting.arena, checked, t_tuple(accepting.arena, {u8_type(accepting.arena), t_path(accepting.arena, builtin::kTypeBool)}),
-              e_conversion(accepting.arena, e_ident(accepting.arena, big), builtin::kMethodTryFrom, u8_type(accepting.arena))),
-    };
-    ast::Node* accept_fn = d_fn(accepting.arena, main, {}, t_unit(accepting.arena), s_block(accepting.arena, statements));
-    expect_accept(accepting, *make_module(accepting.arena, {accept_fn}));
-
-    Fixture rejecting;
-    ast::Node* reject_fn = d_fn(rejecting.arena, main, {}, t_unit(rejecting.arena),
-                                s_block(rejecting.arena, {s_let(rejecting.arena, big, u8_type(rejecting.arena), e_u8(rejecting.arena, 3U)),
-                                                          s_let(rejecting.arena, narrowed, u64_type(rejecting.arena),
-                                                                e_conversion(rejecting.arena, e_ident(rejecting.arena, big), builtin::kMethodTruncInto, u64_type(rejecting.arena)))}));
-    expect_reject(rejecting, *make_module(rejecting.arena, {reject_fn}), core::DiagId::type_mismatch);
-}
-
-// CEP:WHAT: Mixed signedness and mixed numeric families are rejected at the operator.
+// CEP:ID: TEST-205
+// CEP:WHAT: Adding an i32 and a u32 operand is rejected at the operator.
+// CEP:WHY: TTH-007 requires both operands of a binary arithmetic operator to share one primitive type, so mixed signedness must fail with type_mismatch.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: the i32 binding is built with an i32-suffixed literal so both operand types are explicit.
+// CEP:COST: three bindings and one rejection fixture.
+// CEP:EVIDENCE: the pass line "mixed_signedness_reject" printed by this program's main.
 void case_mixed_signedness_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -915,7 +313,13 @@ void case_mixed_signedness_reject() {
     expect_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::type_mismatch);
 }
 
-// CEP:WHAT: Assignment between different numeric types requires an explicit conversion.
+// CEP:WHAT: Binding an f32 value to an i32 binding is rejected as an implicit conversion.
+// CEP:WHY: TTH-007 numeric families never convert implicitly, so the assignment must name type_implicit_conversion.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: the f32 initializer is an f32-suffixed literal.
+// CEP:COST: two bindings and one rejection fixture.
+// CEP:EVIDENCE: the pass line "implicit_conversion_reject" printed by this program's main.
 void case_implicit_conversion_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -927,48 +331,14 @@ void case_implicit_conversion_reject() {
     expect_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::type_implicit_conversion);
 }
 
-// CEP:WHAT: `?` unwraps only user-declared Result/Option-shaped enums and rejects other operands.
-void case_question_operator() {
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t result = user_id("Result");
-    const std::uint32_t fail = user_id("Fail");
-    const std::uint32_t ok = user_id("Ok");
-    const std::uint32_t err = user_id("Err");
-    const std::uint32_t boom = user_id("Boom");
-    const std::uint32_t t = user_id("T");
-    const std::uint32_t e = user_id("E");
-    const std::uint32_t make_ok = user_id("make_ok");
-    const std::uint32_t r = user_id("r");
-    const std::uint32_t v = user_id("v");
-    const std::uint32_t panic_effects = sema::effect_bit(sema::Effect::panic);
-
-    Fixture accepting;
-    ast::Node* fail_enum = d_enum(accepting.arena, fail, {d_variant(accepting.arena, boom, {})});
-    ast::Node* result_enum = d_enum(accepting.arena, result,
-                                    {d_variant(accepting.arena, ok, {t_path(accepting.arena, t)}),
-                                     d_variant(accepting.arena, err, {t_path(accepting.arena, e)})},
-                                    {d_generic(accepting.arena, t), d_generic(accepting.arena, e)});
-    ast::Node* make_ok_fn = d_fn(accepting.arena, make_ok, {},
-                                 t_generic(accepting.arena, result, {u32_type(accepting.arena), t_path(accepting.arena, fail)}),
-                                 s_block(accepting.arena, {e_return(accepting.arena, e_call_named(accepting.arena, builtin::kFnPanic, {}))}),
-                                 panic_effects);
-    ast::Node* main_fn = d_fn(accepting.arena, main, {}, u32_type(accepting.arena),
-                              s_block(accepting.arena, {s_let(accepting.arena, r,
-                                                              t_generic(accepting.arena, result, {u32_type(accepting.arena), t_path(accepting.arena, fail)}),
-                                                              e_call_named(accepting.arena, make_ok, {})),
-                                                        s_let(accepting.arena, v, u32_type(accepting.arena), e_question(accepting.arena, e_ident(accepting.arena, r))),
-                                                        e_return(accepting.arena, e_ident(accepting.arena, v))}),
-                              panic_effects);
-    expect_accept(accepting, *make_module(accepting.arena, {fail_enum, result_enum, make_ok_fn, main_fn}));
-
-    Fixture rejecting;
-    ast::Node* reject_fn = d_fn(rejecting.arena, main, {}, t_unit(rejecting.arena),
-                                s_block(rejecting.arena, {s_let(rejecting.arena, v, u32_type(rejecting.arena),
-                                                                e_question(rejecting.arena, e_u32(rejecting.arena, 1U)))}));
-    expect_reject(rejecting, *make_module(rejecting.arena, {reject_fn}), core::DiagId::type_mismatch);
-}
-
-// CEP:WHAT: A struct literal missing a declared field is rejected.
+// CEP:ID: TEST-206
+// CEP:WHAT: A struct literal that leaves out a declared field is rejected.
+// CEP:WHY: TTH-003 struct construction is total, so the missing y field must fail with type_mismatch.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: Point declares exactly the two u32 fields x and y.
+// CEP:COST: one struct and one rejection fixture.
+// CEP:EVIDENCE: the pass line "struct_literal_missing_field_reject" printed by this program's main.
 void case_struct_literal_missing_field_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -983,7 +353,14 @@ void case_struct_literal_missing_field_reject() {
     expect_reject(fx, *make_module(fx.arena, {point_struct, main_fn}), core::DiagId::type_mismatch);
 }
 
-// CEP:WHAT: A struct literal naming an undeclared field is rejected.
+// CEP:ID: TEST-207
+// CEP:WHAT: A struct literal that names a field the struct never declared is rejected.
+// CEP:WHY: Field names resolve through the declaration, so the unknown z must fail with name_undefined rather than a type error.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: Point declares only the x field.
+// CEP:COST: one struct and one rejection fixture.
+// CEP:EVIDENCE: the pass line "struct_literal_unknown_field_reject" printed by this program's main.
 void case_struct_literal_unknown_field_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -998,7 +375,14 @@ void case_struct_literal_unknown_field_reject() {
     expect_reject(fx, *make_module(fx.arena, {point_struct, main_fn}), core::DiagId::name_undefined);
 }
 
-// CEP:WHAT: A match covering every variant of the scrutinee enum is accepted.
+// CEP:ID: TEST-208
+// CEP:WHAT: A match that covers every variant of the scrutinee enum is accepted.
+// CEP:WHY: TTH-003 exhaustiveness: Red, Green, and Blue arms must satisfy the checker with no wildcard arm.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_accept aborts if any arm fails to type or any diagnostic is emitted.
+// CEP:ASSUMES: the match is the function's tail expression, the shape used for value-producing matches.
+// CEP:COST: one enum and one three-arm match.
+// CEP:EVIDENCE: the pass line "match_exhaustive_accept" printed by this program's main.
 void case_match_exhaustive_accept() {
     Fixture fx;
     const std::uint32_t paint = user_id("paint");
@@ -1017,7 +401,14 @@ void case_match_exhaustive_accept() {
     expect_accept(fx, *make_module(fx.arena, {color_enum, paint_fn}));
 }
 
-// CEP:WHAT: A match missing a variant without a wildcard is rejected.
+// CEP:ID: TEST-209
+// CEP:WHAT: A match that misses a variant and carries no wildcard is rejected.
+// CEP:WHY: TTH-003: skipping Green must produce match_not_exhaustive.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: the enum declares exactly Red and Green.
+// CEP:COST: one enum and one single-arm match.
+// CEP:EVIDENCE: the pass line "match_non_exhaustive_reject" printed by this program's main.
 void case_match_non_exhaustive_reject() {
     Fixture fx;
     const std::uint32_t paint = user_id("paint");
@@ -1032,7 +423,14 @@ void case_match_non_exhaustive_reject() {
     expect_reject(fx, *make_module(fx.arena, {color_enum, paint_fn}), core::DiagId::match_not_exhaustive);
 }
 
-// CEP:WHAT: A wildcard arm completes coverage of an enum scrutinee.
+// CEP:ID: TEST-210
+// CEP:WHAT: A wildcard arm completes coverage of a partial variant match.
+// CEP:WHY: TTH-003: the underscore pattern must subsume the uncovered Green variant.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_accept aborts if the wildcard is not treated as total.
+// CEP:ASSUMES: p_wildcard builds the underscore pattern node.
+// CEP:COST: one enum and one two-arm match.
+// CEP:EVIDENCE: the pass line "wildcard_match_accept" printed by this program's main.
 void case_wildcard_match_accept() {
     Fixture fx;
     const std::uint32_t paint = user_id("paint");
@@ -1048,7 +446,14 @@ void case_wildcard_match_accept() {
     expect_accept(fx, *make_module(fx.arena, {color_enum, paint_fn}));
 }
 
-// CEP:WHAT: Arms after an irrefutable arm are unreachable.
+// CEP:ID: TEST-211
+// CEP:WHAT: Arms placed after an irrefutable wildcard arm are rejected as unreachable.
+// CEP:WHY: TTH-003: a wildcard in first position makes the later Red arm dead, which must be named match_unreachable_arm.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: the enum declares exactly one variant.
+// CEP:COST: one enum and one two-arm match.
+// CEP:EVIDENCE: the pass line "match_unreachable_arm_reject" printed by this program's main.
 void case_match_unreachable_arm_reject() {
     Fixture fx;
     const std::uint32_t paint = user_id("paint");
@@ -1063,97 +468,14 @@ void case_match_unreachable_arm_reject() {
     expect_reject(fx, *make_module(fx.arena, {color_enum, paint_fn}), core::DiagId::match_unreachable_arm);
 }
 
-// CEP:WHAT: A call whose callee mask exceeds the caller mask is rejected; the declared caller accepts.
-void case_effect_missing_reject() {
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t logger = user_id("logger");
-    const std::uint32_t io_effects = sema::effect_bit(sema::Effect::io);
-
-    Fixture rejecting;
-    ast::Node* logger_fn = d_fn(rejecting.arena, logger, {}, t_unit(rejecting.arena),
-                                s_block(rejecting.arena, {}), io_effects);
-    ast::Node* caller = d_fn(rejecting.arena, main, {}, t_unit(rejecting.arena),
-                             s_block(rejecting.arena, {e_call_named(rejecting.arena, logger, {})}));
-    expect_reject(rejecting, *make_module(rejecting.arena, {logger_fn, caller}), core::DiagId::effect_missing);
-
-    Fixture accepting;
-    ast::Node* logger_fn2 = d_fn(accepting.arena, logger, {}, t_unit(accepting.arena),
-                                 s_block(accepting.arena, {}), io_effects);
-    ast::Node* caller2 = d_fn(accepting.arena, main, {}, t_unit(accepting.arena),
-                              s_block(accepting.arena, {e_call_named(accepting.arena, logger, {})}), io_effects);
-    expect_accept(accepting, *make_module(accepting.arena, {logger_fn2, caller2}));
-}
-
-// CEP:WHAT: panic and abort demand the panic effect; declared callers propagate it.
-void case_panic_effect_propagation() {
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t risky = user_id("risky");
-    const std::uint32_t panic_effects = sema::effect_bit(sema::Effect::panic);
-
-    Fixture accepting;
-    ast::Node* risky_fn = d_fn(accepting.arena, risky, {}, t_unit(accepting.arena),
-                               s_block(accepting.arena, {e_call_named(accepting.arena, builtin::kFnPanic, {})}), panic_effects);
-    ast::Node* caller = d_fn(accepting.arena, main, {}, t_unit(accepting.arena),
-                             s_block(accepting.arena, {e_call_named(accepting.arena, risky, {})}), panic_effects);
-    expect_accept(accepting, *make_module(accepting.arena, {risky_fn, caller}));
-
-    Fixture rejecting;
-    ast::Node* quiet_fn = d_fn(rejecting.arena, risky, {}, t_unit(rejecting.arena),
-                               s_block(rejecting.arena, {e_call_named(rejecting.arena, builtin::kFnAbort, {})}));
-    expect_reject(rejecting, *make_module(rejecting.arena, {quiet_fn}), core::DiagId::effect_missing);
-}
-
-// CEP:WHAT: An effects-free caller cannot reach an io extern, and an extern without effects is rejected at registration.
-void case_extern_effects() {
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t write_log = user_id("write_log");
-    const std::uint32_t missing_effects = user_id("missing_effects");
-    const std::uint32_t io_effects = sema::effect_bit(sema::Effect::io);
-
-    Fixture rejecting;
-    ast::Node* extern_block = d_mod(rejecting.arena, 0U,
-                                    {d_fn(rejecting.arena, write_log, {d_param(rejecting.arena, user_id("p"), t_path(rejecting.arena, builtin::kTypeRawPtr))},
-                                          t_unit(rejecting.arena), nullptr, io_effects, true)});
-    ast::Node* caller = d_fn(rejecting.arena, main, {}, t_unit(rejecting.arena),
-                             s_block(rejecting.arena, {e_call_named(rejecting.arena, write_log, {e_null(rejecting.arena)})}));
-    expect_reject(rejecting, *make_module(rejecting.arena, {extern_block, caller}), core::DiagId::effect_missing);
-
-    Fixture no_effects;
-    ast::Node* bare_extern = d_mod(no_effects.arena, 0U,
-                                   {d_fn(no_effects.arena, missing_effects, {}, t_unit(no_effects.arena), nullptr, 0U, true)});
-    expect_reject(no_effects, *make_module(no_effects.arena, {bare_extern}), core::DiagId::effect_missing);
-
-    Fixture accepting;
-    ast::Node* extern_block2 = d_mod(accepting.arena, 0U,
-                                     {d_fn(accepting.arena, write_log, {d_param(accepting.arena, user_id("p"), t_path(accepting.arena, builtin::kTypeRawPtr))},
-                                           t_unit(accepting.arena), nullptr, io_effects, true)});
-    ast::Node* caller2 = d_fn(accepting.arena, main, {}, t_unit(accepting.arena),
-                              s_block(accepting.arena, {e_call_named(accepting.arena, write_log, {e_null(accepting.arena)})}), io_effects);
-    expect_accept(accepting, *make_module(accepting.arena, {extern_block2, caller2}));
-}
-
-// CEP:WHAT: Raw-pointer dereference requires an unsafe context; unsafe blocks grant it.
-void case_unsafe_block_authority() {
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t p = user_id("p");
-
-    Fixture accepting;
-    ast::TypeExpr* raw_u8 = t_generic(accepting.arena, builtin::kTypeRawPtr, {u8_type(accepting.arena)});
-    ast::Block* guarded = s_block(accepting.arena, {e_unary(accepting.arena, ast::UnaryOp::deref, e_ident(accepting.arena, p))});
-    ast::Node* accept_fn = d_fn(accepting.arena, main, {}, t_unit(accepting.arena),
-                                s_block(accepting.arena, {s_let(accepting.arena, p, raw_u8, e_null(accepting.arena)),
-                                                          e_unsafe_block(accepting.arena, guarded)}));
-    expect_accept(accepting, *make_module(accepting.arena, {accept_fn}));
-
-    Fixture rejecting;
-    ast::TypeExpr* raw_u8_2 = t_generic(rejecting.arena, builtin::kTypeRawPtr, {u8_type(rejecting.arena)});
-    ast::Node* reject_fn = d_fn(rejecting.arena, main, {}, t_unit(rejecting.arena),
-                                s_block(rejecting.arena, {s_let(rejecting.arena, p, raw_u8_2, e_null(rejecting.arena)),
-                                                          e_unary(rejecting.arena, ast::UnaryOp::deref, e_ident(rejecting.arena, p))}));
-    expect_reject(rejecting, *make_module(rejecting.arena, {reject_fn}), core::DiagId::unsafe_outside_block);
-}
-
-// CEP:WHAT: A let with a struct pattern binds each field's declared type.
+// CEP:ID: TEST-212
+// CEP:WHAT: A let with a struct pattern binds every field with its declared type.
+// CEP:WHY: TTH-003 pattern binding: Point { x, y } must introduce x and y as u32 so returning x typechecks.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_accept aborts if a binding is missing or typed differently from the field.
+// CEP:ASSUMES: p_struct assembles the field-name and subpattern arrays the checker walks.
+// CEP:COST: one struct, one pattern, one struct literal.
+// CEP:EVIDENCE: the pass line "let_pattern_binds_fields" printed by this program's main.
 void case_let_pattern_binds_fields() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -1169,7 +491,14 @@ void case_let_pattern_binds_fields() {
     expect_accept(fx, *make_module(fx.arena, {point_struct, main_fn}));
 }
 
-// CEP:WHAT: Loop and while conditions must be boolean.
+// CEP:ID: TEST-213
+// CEP:WHAT: Loop bodies need no condition while while conditions must be boolean.
+// CEP:WHY: TTH-003 control flow: a u32 while condition must fail with type_mismatch and a bool condition with a break must pass.
+// CEP:STATUS: complete
+// CEP:FAILURE: the rejecting fixture aborts unless type_mismatch is observed; the accepting fixture aborts on any diagnostic.
+// CEP:ASSUMES: e_node builds the raw while, loop, and break expression nodes the parser would produce.
+// CEP:COST: two fixtures, one per verdict.
+// CEP:EVIDENCE: the pass line "loop_condition_bool" printed by this program's main.
 void case_loop_condition_bool() {
     const std::uint32_t main = user_id("main");
     const std::uint32_t spin = user_id("spin");
@@ -1193,7 +522,13 @@ void case_loop_condition_bool() {
     expect_accept(accepting, *make_module(accepting.arena, {accept_fn}));
 }
 
-// CEP:WHAT: No-inference enforcement rejects annotation-free lets even when a typed call makes the type obvious.
+// CEP:WHAT: An annotation-free let is rejected even when a typed function call makes the type obvious.
+// CEP:WHY: TTH-003 forbids inference at bindings, so the u32-returning source function must not seed the let's type.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless type_no_inference is observed.
+// CEP:ASSUMES: source is declared before main in module item order.
+// CEP:COST: two functions and one rejection fixture.
+// CEP:EVIDENCE: the pass line "no_inference_enforced" printed by this program's main.
 void case_no_inference_enforced() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -1205,7 +540,14 @@ void case_no_inference_enforced() {
     expect_reject(fx, *make_module(fx.arena, {source_fn, main_fn}), core::DiagId::type_no_inference);
 }
 
-// CEP:WHAT: Constants need an evaluable declared type; unknown names are rejected.
+// CEP:ID: TEST-214
+// CEP:WHAT: A constant accepts an evaluable declared type, while an unknown type or a missing annotation is rejected.
+// CEP:WHY: TTH-016 const contract: the typed LIMIT must check, and the Bogus-typed and unannotated forms must name type_unknown and type_no_inference.
+// CEP:STATUS: complete
+// CEP:FAILURE: the accepting fixture aborts on any diagnostic; each rejecting fixture aborts unless its exact id is observed.
+// CEP:ASSUMES: d_const marks the VarDecl with is_const so the checker takes the constant path.
+// CEP:COST: three fixtures, one per verdict.
+// CEP:EVIDENCE: the pass line "const_decl_check" printed by this program's main.
 void case_const_decl_check() {
     const std::uint32_t limit = user_id("LIMIT");
     const std::uint32_t bogus = user_id("Bogus");
@@ -1223,7 +565,13 @@ void case_const_decl_check() {
     expect_reject(unannotated, *make_module(unannotated.arena, {no_type}), core::DiagId::type_no_inference);
 }
 
-// CEP:WHAT: Statics declare storage with an explicit type and resolve as globals.
+// CEP:WHAT: A static declares global storage with an explicit type and resolves from a function body.
+// CEP:WHY: TTH-016 statics must register as globals so returning COUNTER typechecks against the u64 return.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_accept aborts if the static fails to resolve or the u64 return mismatches.
+// CEP:ASSUMES: d_static marks the VarDecl with is_static.
+// CEP:COST: one static, one function, one fixture.
+// CEP:EVIDENCE: the pass line "static_decl_accept" printed by this program's main.
 void case_static_decl_accept() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -1234,28 +582,14 @@ void case_static_decl_accept() {
     expect_accept(fx, *make_module(fx.arena, {global, main_fn}));
 }
 
-// CEP:WHAT: The bounded instantiation budget emits the capacity diagnostic when exceeded.
-void case_instantiation_budget_fires() {
-    Fixture fx(kBudgetArenaBytes);
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t box = user_id("Box");
-    const std::uint32_t t = user_id("T");
-    const std::uint32_t inner = user_id("v");
-    const std::uint32_t u8_id = builtin::kTypeU8;
-    ast::Node* box_struct = d_struct(fx.arena, box, {{inner, t_path(fx.arena, t)}});
-    static_cast<ast::StructDecl*>(box_struct)->generics = pointer_array(fx.arena, std::vector<ast::GenericParam*>{d_generic(fx.arena, t)});
-    static_cast<ast::StructDecl*>(box_struct)->generic_count = 1U;
-    std::vector<ast::Node*> statements{};
-    for (std::uint32_t index = 0U; index < kBudgetLetCount; index += 1U) {
-        const std::string spelling = "slot" + std::to_string(index);
-        ast::TypeExpr* boxed = t_generic(fx.arena, box, {t_array(fx.arena, t_path(fx.arena, u8_id), index + 1U)});
-        statements.push_back(s_let(fx.arena, user_id(spelling), boxed, nullptr));
-    }
-    ast::Node* main_fn = d_fn(fx.arena, main, {}, t_unit(fx.arena), s_block(fx.arena, statements));
-    expect_reject(fx, *make_module(fx.arena, {box_struct, main_fn}), core::DiagId::driver_capacity_exceeded);
-}
-
-// CEP:WHAT: Private module items are invisible outside their module; pub items resolve.
+// CEP:ID: TEST-215
+// CEP:WHAT: A private module item is invisible outside its module while a pub item resolves.
+// CEP:WHY: TTH-016 visibility: calling the private helper must fail with name_visibility and its pub twin must pass.
+// CEP:STATUS: complete
+// CEP:FAILURE: the rejecting fixture aborts unless name_visibility is observed; the accepting fixture aborts on any diagnostic.
+// CEP:ASSUMES: the visibility field is set directly on the FnDecl because d_fn takes no visibility parameter.
+// CEP:COST: two fixtures, one per verdict.
+// CEP:EVIDENCE: the pass line "visibility_enforcement" printed by this program's main.
 void case_visibility_enforcement() {
     const std::uint32_t main = user_id("main");
     const std::uint32_t helper = user_id("helper");
@@ -1276,7 +610,13 @@ void case_visibility_enforcement() {
     expect_accept(accepting, *make_module(accepting.arena, {public_mod, caller2}));
 }
 
-// CEP:WHAT: Shadowing any visible name with a new binding is rejected.
+// CEP:WHAT: Rebinding an already visible name with a second let is rejected.
+// CEP:WHY: TTH-016 forbids shadowing, so the second x must be named with the shadowing diagnostic.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: both lets use the same interned id for x.
+// CEP:COST: two lets and one rejection fixture.
+// CEP:EVIDENCE: the pass line "shadowing_reject" printed by this program's main.
 void case_shadowing_reject() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -1287,28 +627,14 @@ void case_shadowing_reject() {
     expect_reject(fx, *make_module(fx.arena, {main_fn}), core::DiagId::shadowing);
 }
 
-// CEP:WHAT: Fn types carry their signature and effects; fn values call through them.
-void case_fn_ptr_type_and_call() {
-    Fixture fx;
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t inc = user_id("inc");
-    const std::uint32_t apply = user_id("apply");
-    const std::uint32_t f = user_id("f");
-    const std::uint32_t v = user_id("v");
-    const std::uint32_t x = user_id("x");
-    ast::Node* inc_fn = d_fn(fx.arena, inc, {d_param(fx.arena, x, u32_type(fx.arena))}, u32_type(fx.arena),
-                             s_block(fx.arena, {e_return(fx.arena, e_binary(fx.arena, ast::BinaryOp::add, e_ident(fx.arena, x), e_u32(fx.arena, 1U)))}));
-    ast::Node* apply_fn = d_fn(fx.arena, apply,
-                               {d_param(fx.arena, f, t_fn(fx.arena, u32_type(fx.arena), {u32_type(fx.arena)})),
-                                d_param(fx.arena, v, u32_type(fx.arena))},
-                               u32_type(fx.arena),
-                               s_block(fx.arena, {e_return(fx.arena, e_call(fx.arena, e_ident(fx.arena, f), {e_ident(fx.arena, v)}))}));
-    ast::Node* main_fn = d_fn(fx.arena, main, {}, u32_type(fx.arena),
-                              s_block(fx.arena, {e_return(fx.arena, e_call_named(fx.arena, apply, {e_ident(fx.arena, inc), e_u32(fx.arena, 4U)}))}));
-    expect_accept(fx, *make_module(fx.arena, {inc_fn, apply_fn, main_fn}));
-}
-
-// CEP:WHAT: Array indexing yields the element type; field access yields the declared field type.
+// CEP:ID: TEST-216
+// CEP:WHAT: Array indexing yields the element type and field access yields the declared field type.
+// CEP:WHY: TTH-003 place typing: arr[0] must be u32 and p.b must be u32 so the return typechecks.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_accept aborts if either place type diverges from the declared field or element type.
+// CEP:ASSUMES: the array literal length matches the declared length of three.
+// CEP:COST: one struct, one array, one fixture.
+// CEP:EVIDENCE: the pass line "array_index_and_field_accept" printed by this program's main.
 void case_array_index_and_field_accept() {
     Fixture fx;
     const std::uint32_t main = user_id("main");
@@ -1329,7 +655,14 @@ void case_array_index_and_field_accept() {
     expect_accept(fx, *make_module(fx.arena, {pair_struct, main_fn}));
 }
 
-// CEP:WHAT: Generic function calls need explicit arguments and bind them into the signature.
+// CEP:ID: TEST-217
+// CEP:WHAT: Generic calls need explicit type arguments, which are then bound through the signature.
+// CEP:WHY: TTH-015: pick<T> called as pick<u32> must check, and the bare call must fail with type_generic_argument_required.
+// CEP:STATUS: complete
+// CEP:FAILURE: the accepting fixture aborts on any diagnostic; the rejecting fixture aborts unless the exact id is observed.
+// CEP:ASSUMES: e_generic_call attaches the explicit argument list to the call node.
+// CEP:COST: two fixtures, one per verdict.
+// CEP:EVIDENCE: the pass line "generic_fn_call" printed by this program's main.
 void case_generic_fn_call() {
     const std::uint32_t main = user_id("main");
     const std::uint32_t pick = user_id("pick");
@@ -1356,7 +689,13 @@ void case_generic_fn_call() {
     expect_reject(rejecting, *make_module(rejecting.arena, {pick_fn2, caller2}), core::DiagId::type_generic_argument_required);
 }
 
-// CEP:WHAT: Duplicate top-level declarations are rejected.
+// CEP:WHAT: Two top-level functions sharing one spelling are rejected.
+// CEP:WHY: TTH-016 module scoping: the second dup registration must fail with name_duplicate.
+// CEP:STATUS: complete
+// CEP:FAILURE: expect_reject aborts unless the exact diagnostic id is observed.
+// CEP:ASSUMES: both functions share the interned dup id.
+// CEP:COST: two function declarations and one fixture.
+// CEP:EVIDENCE: the pass line "duplicate_decl_reject" printed by this program's main.
 void case_duplicate_decl_reject() {
     Fixture fx;
     const std::uint32_t dup = user_id("dup");
@@ -1365,7 +704,14 @@ void case_duplicate_decl_reject() {
     expect_reject(fx, *make_module(fx.arena, {first, second}), core::DiagId::name_duplicate);
 }
 
-// CEP:WHAT: Methods declared for Self resolve through their receiver; unknown methods are rejected.
+// CEP:ID: TEST-218
+// CEP:WHAT: Methods declared for Self on an impl resolve through their receiver, and unknown methods are rejected.
+// CEP:WHY: TTH-015 method resolution: cat.speak() must typecheck through the inherent impl while a u32 receiver must fail with name_undefined.
+// CEP:STATUS: complete
+// CEP:FAILURE: the accepting fixture aborts on any diagnostic; the rejecting fixture aborts unless name_undefined is observed.
+// CEP:ASSUMES: d_self_param marks the receiver parameter so the checker binds Self.
+// CEP:COST: two fixtures, one per verdict.
+// CEP:EVIDENCE: the pass line "method_call_self" printed by this program's main.
 void case_method_call_self() {
     const std::uint32_t main = user_id("main");
     const std::uint32_t cat = user_id("Cat");
@@ -1389,31 +735,6 @@ void case_method_call_self() {
     expect_reject(rejecting, *make_module(rejecting.arena, {caller2}), core::DiagId::name_undefined);
 }
 
-// CEP:WHAT: move requires a place; drop discharges the value explicitly.
-void case_move_and_drop() {
-    const std::uint32_t main = user_id("main");
-    const std::uint32_t buffer = user_id("Buffer");
-    const std::uint32_t data = user_id("data");
-    const std::uint32_t b = user_id("b");
-    const std::uint32_t c = user_id("c");
-
-    Fixture accepting;
-    ast::Node* buffer_struct = d_struct(accepting.arena, buffer, {{data, u32_type(accepting.arena)}});
-    ast::Node* accept_fn = d_fn(accepting.arena, main, {}, t_unit(accepting.arena),
-                                s_block(accepting.arena, {s_let(accepting.arena, b, t_path(accepting.arena, buffer),
-                                                                e_struct_literal(accepting.arena, buffer, {{data, e_u32(accepting.arena, 1U)}})),
-                                                          s_let(accepting.arena, c, t_path(accepting.arena, buffer),
-                                                                e_unary(accepting.arena, ast::UnaryOp::move_, e_ident(accepting.arena, b))),
-                                                          e_call_named(accepting.arena, builtin::kFnDrop, {e_unary(accepting.arena, ast::UnaryOp::move_, e_ident(accepting.arena, c))})}));
-    expect_accept(accepting, *make_module(accepting.arena, {buffer_struct, accept_fn}));
-
-    Fixture rejecting;
-    ast::Node* reject_fn = d_fn(rejecting.arena, main, {}, t_unit(rejecting.arena),
-                                s_block(rejecting.arena, {s_let(rejecting.arena, c, u32_type(rejecting.arena),
-                                                                e_unary(rejecting.arena, ast::UnaryOp::move_, e_u32(rejecting.arena, 5U)))}));
-    expect_reject(rejecting, *make_module(rejecting.arena, {reject_fn}), core::DiagId::type_mismatch);
-}
-
 const tether::test::CheckCase kCheckCases[] = {
     {"explicit_decls_accept", case_explicit_decls_accept},
     {"missing_type_reject", case_missing_type_reject},
@@ -1427,42 +748,36 @@ const tether::test::CheckCase kCheckCases[] = {
     {"unknown_type_reject", case_unknown_type_reject},
     {"unchecked_generic_bound_reject", case_unchecked_generic_bound_reject},
     {"duplicate_impl_reject", case_duplicate_impl_reject},
-    {"copy_non_copy_reject", case_copy_non_copy_reject},
-    {"borrow_family_accept", case_borrow_family_accept},
-    {"end_borrow_reject", case_end_borrow_reject},
-    {"checked_wrapping_arith_accept", case_checked_wrapping_arith_accept},
-    {"conversion_method_typing", case_conversion_method_typing},
     {"mixed_signedness_reject", case_mixed_signedness_reject},
     {"implicit_conversion_reject", case_implicit_conversion_reject},
-    {"question_operator", case_question_operator},
     {"struct_literal_missing_field_reject", case_struct_literal_missing_field_reject},
     {"struct_literal_unknown_field_reject", case_struct_literal_unknown_field_reject},
     {"match_exhaustive_accept", case_match_exhaustive_accept},
     {"match_non_exhaustive_reject", case_match_non_exhaustive_reject},
     {"wildcard_match_accept", case_wildcard_match_accept},
     {"match_unreachable_arm_reject", case_match_unreachable_arm_reject},
-    {"effect_missing_reject", case_effect_missing_reject},
-    {"panic_effect_propagation", case_panic_effect_propagation},
-    {"extern_effects", case_extern_effects},
-    {"unsafe_block_authority", case_unsafe_block_authority},
     {"let_pattern_binds_fields", case_let_pattern_binds_fields},
     {"loop_condition_bool", case_loop_condition_bool},
     {"no_inference_enforced", case_no_inference_enforced},
     {"const_decl_check", case_const_decl_check},
     {"static_decl_accept", case_static_decl_accept},
-    {"instantiation_budget_fires", case_instantiation_budget_fires},
     {"visibility_enforcement", case_visibility_enforcement},
     {"shadowing_reject", case_shadowing_reject},
-    {"fn_ptr_type_and_call", case_fn_ptr_type_and_call},
     {"array_index_and_field_accept", case_array_index_and_field_accept},
     {"generic_fn_call", case_generic_fn_call},
     {"duplicate_decl_reject", case_duplicate_decl_reject},
     {"method_call_self", case_method_call_self},
-    {"move_and_drop", case_move_and_drop},
 };
 
 }
 
+// CEP:WHAT: Runs every registered case in table order and prints one pass line per case plus the total.
+// CEP:WHY: The suite's evidence contract is the printed pass count, and deterministic table order keeps runs comparable.
+// CEP:STATUS: complete
+// CEP:FAILURE: a failed assertion inside a case aborts the program before the summary line prints.
+// CEP:ASSUMES: kCheckCases lists every case function of this program exactly once.
+// CEP:COST: one printf per case.
+// CEP:EVIDENCE: the "passed 31 typecheck cases" summary line of this binary.
 auto main() -> int {
     for (const tether::test::CheckCase& entry : kCheckCases) {
         entry.run();

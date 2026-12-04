@@ -71,12 +71,21 @@ add_library(tether_lib STATIC
     hot/parser/parser.cpp
     hot/parser/parser_decls.cpp
     hot/parser/parser_expr.cpp
+    hot/parser/parser_control.cpp
+    hot/parser/parser_patterns.cpp
+    hot/parser/parser_primary.cpp
+    hot/parser/parser_stmt.cpp
+    hot/parser/parser_types.cpp
     cold/core/diag.cpp
     cold/sema/typecheck.cpp
     cold/sema/typecheck_types.cpp
     cold/sema/typecheck_expr.cpp
+    cold/sema/typecheck_call.cpp
+    cold/sema/typecheck_decl.cpp
+    cold/sema/typecheck_pattern.cpp
     cold/sema/borrow.cpp
     cold/sema/borrow_walk.cpp
+    cold/sema/borrow_walk_expr.cpp
     cold/ir/tir_build.cpp
     cold/ir/tir_build_expr.cpp
     cold/ir/tir_build_control.cpp
@@ -116,6 +125,7 @@ foreach(UNIT_TEST IN ITEMS
         tests/unit/lexer/lexer_test.cpp
         tests/unit/parser/parser_test.cpp
         tests/unit/sema/typecheck_test.cpp
+        tests/unit/sema/typecheck_reserved_test.cpp
         tests/unit/sema/borrow_test.cpp
         tests/unit/ir/tir_test.cpp
         tests/unit/codegen/codegen_test.cpp)

@@ -1,0 +1,269 @@
+lemma widened_product_monotonicity:
+  assumes w_pos: "w > 0"
+    and range_a: "range_s w a"
+    and range_b: "range_s w b"
+  shows "(high_half_u w ((a * b) mod modulus (w + w))
+            \noteq (if half w \le low_half w (a * b) then modulus w - 1 else 0))
+         \longleftrightarrow (a * b < - half w \or half w \le a * b)"
+proof -
+  let ?p = "a * b"
+  let ?M = "modulus w"
+  let ?H = "half w"
+  have HM: "?M = 2 * ?H" using w_pos modulus_two_half by simp
+  have Hp: "0 < ?H" using w_pos half_pos by simp
+  have Mp: "0 < ?M" by (rule modulus_pos)
+  have M_ge_2: "1 < ?M" using w_pos modulus_ge_two by simp
+  have H_le_M: "?H \le ?M" using HM Hp by simp
+  have H_lt_M: "?H < ?M" using HM Hp by simp
+  have sq: "modulus (w + w) = ?M * ?M" by (rule modulus_sq)
+  have bound: "?p \le ?H * ?H" "- (?H * ?H) \le ?p"
+    using prod_bound[OF range_a range_b] by simp_all
+  have sq_dom: "?H * ?H \le ?M * ?M"
+    using mult_mono[OF H_le_M H_le_M _ _, of "?H::int"] Hp by simp
+  have hh_le: "?H \le ?H * ?H"
+  proof -
+    have "?H * 1 \le ?H * ?H" using Hp Hp by (rule mult_le_mono)
+    then show ?thesis by simp
+  qed
+  have sq_dom_lt: "?H * ?H < ?M * ?M"
+  proof -
+    have "?H * ?H < ?H * ?M"
+      using mult_strict_right_mono[OF _ Hp, of ?M ?M] H_lt_M by simp
+    moreover have "?H * ?M \le ?M * ?M"
+      using mult_le_mono[OF H_le_M] by simp
+    finally show ?thesis by simp
+  qed
+  have MM_HH: "?M * ?M = 4 * (?H * ?H)" using HM by simp
+  show ?thesis
+  proof (cases "0 \le ?p")
+    (* the nonnegative products *)
+    case True
+    have rhs_iff: "(?p < - ?H \or ?H \le ?p) \longleftrightarrow ?H \le ?p" using Hp by linarith
+    show ?thesis
+    proof (cases "?H \le ?p")
+      case False
+      then have p_lt_H: "?p < ?H" by simp
+      have p_lt_M: "?p < ?M" using p_lt_H H_lt_M by linarith
+      have p_lt_MM: "?p < ?M * ?M" using p_lt_H sq_dom_lt by linarith
+      have r_eq: "?p mod modulus (w + w) = ?p"
+        using int_mod_small[OF Mp True p_lt_MM] sq by simp
+      have high0: "high_half_u w (?p mod modulus (w + w)) = 0"
+        using int_div_unique[OF Mp, of 0 ?p] r_eq True p_lt_M
+        by (simp add: high_half_u_def)
+      have lowp: "low_half w ?p = ?p"
+        using int_mod_small[OF Mp True p_lt_M] by (simp add: low_half_def)
+      have "high_half_u w (?p mod modulus (w + w))
+            \noteq (if ?H \le low_half w ?p then ?M - 1 else 0)
+            \longleftrightarrow False"
+        using high0 lowp p_lt_H by simp
+      then have lhs: "high_half_u w (?p mod modulus (w + w))
+            \noteq (if ?H \le low_half w ?p then ?M - 1 else 0)
+            \longleftrightarrow (?p < - ?H \or ?H \le ?p)"
+        using rhs_iff by simp
+      then show ?thesis by simp
+    next
+      case True
+      then have p_ge_H: "?H \le ?p" by simp
+      show ?thesis
+      proof (cases "?p < ?M")
+        case True
+        have p_lt_MM: "?p < ?M * ?M" using True sq_dom_lt by linarith
+        have r_eq: "?p mod modulus (w + w) = ?p"
+          using int_mod_small[OF Mp True' p_lt_MM] sq sq_dom_lt by simp
+        have high0: "high_half_u w (?p mod modulus (w + w)) = 0"
+          using int_div_unique[OF Mp, of 0 ?p] r_eq True p_lt_MM Mp
+          by (simp add: high_half_u_def)
+        have lowp: "low_half w ?p = ?p"
+          using int_mod_small[OF Mp True p_lt_MM] by (simp add: low_half_def)
+        have lhs: "high_half_u w (?p mod modulus (w + w))
+            \noteq (if ?H \le low_half w ?p then ?M - 1 else 0)"
+          using high0 lowp p_ge_H M_ge_2 by simp
+        have "(?p < - ?H \or ?H \le ?p)" using p_ge_H by simp
+        with lhs show ?thesis by simp
+      next
+        case False
+        then have p_ge_M: "?M \le ?p" by simp
+        have p_lt_MM: "?p < ?M * ?M" using bound sq_dom_lt by linarith
+        have r_eq: "?p mod modulus (w + w) = ?p"
+          using int_mod_small[OF Mp True p_lt_MM] sq by simp
+        have high_pos: "0 < high_half_u w (?p mod modulus (w + w))"
+          using int_div_pos[OF Mp p_ge_M] r_eq
+          by (simp add: high_half_u_def)
+        have low_def: "low_half w ?p = ?p mod ?M" by (simp add: low_half_def)
+        show ?thesis
+        proof (cases "?H \le ?p mod ?M")
+          case False
+          then have ref0: "(if ?H \le low_half w ?p then ?M - 1 else 0) = 0"
+            using low_def by simp
+          have lhs: "high_half_u w (?p mod modulus (w + w))
+            \noteq (if ?H \le low_half w ?p then ?M - 1 else 0)"
+            using high_pos ref0 by simp
+          have "(?p < - ?H \or ?H \le ?p)" using p_ge_M by simp
+          with lhs show ?thesis by simp
+        next
+          case True
+          then have refM: "(if ?H \le low_half w ?p then ?M - 1 else 0) = ?M - 1"
+            using low_def by simp
+          have lhs: "high_half_u w (?p mod modulus (w + w))
+            \noteq (if ?H \le low_half w ?p then ?M - 1 else 0)"
+          proof (rule ccontr)
+            assume "high_half_u w (?p mod modulus (w + w))
+              = (if ?H \le low_half w ?p then ?M - 1 else 0)"
+            then have "high_half_u w ?p = ?M - 1"
+              using r_eq refM by (simp add: high_half_u_def)
+            then have div_eq: "?p div ?M = ?M - 1"
+              by (simp add: high_half_u_def)
+            have id: "?p = ?M * (?p div ?M) + ?p mod ?M"
+              by (rule div_mult_mod_eq)
+            with div_eq have "?p = ?M * (?M - 1) + ?p mod ?M" by simp
+            then have ge: "?p \ge ?M * ?M - ?M + ?H"
+              using True low_def by linarith
+            have lt: "?p < ?M * ?M - ?M + ?H"
+              using MM_HH bound hh_le Hp by linarith
+            from ge lt show False by simp
+          qed
+          have "(?p < - ?H \or ?H \le ?p)" using p_ge_M by simp
+          with lhs show ?thesis by simp
+        qed
+      qed
+    qed
+  next
+    (* the negative products *)
+    case False
+    then have p_neg: "?p < 0" by simp
+    have rhs_iff: "(?p < - ?H \or ?H \le ?p) \longleftrightarrow ?p < - ?H" using Hp by linarith
+    have bound2: "- (?H * ?H) \le ?p" using bound(2) by simp
+    show ?thesis
+    proof (cases "?p < - ?H")
+      case False
+      then have p_ge_negH: "- ?H \le ?p" by simp
+      have rhs: "\not (?p < - ?H \or ?H \le ?p)" using p_ge_negH Hp by linarith
+      have shifted: "0 \le ?p + ?M * ?M \and ?p + ?M * ?M < ?M * ?M"
+        using p_ge_negH H_le_M bound2 Hp by linarith
+      have r_eq: "?p mod modulus (w + w) = ?p + ?M * ?M"
+        using shifted sq by (simp add: mod_add_self2)
+      have high_eq: "high_half_u w (?p mod modulus (w + w)) = ?M - 1"
+        using int_div_unique[OF Mp, of "?M - 1" "?p + ?M * ?M"] r_eq shifted p_neg
+        by (simp add: high_half_u_def)
+      have low_eq: "low_half w ?p = ?p + ?M"
+      proof -
+        have "0 \le ?p + ?M \and ?p + ?M < ?M" using p_ge_negH p_neg by linarith
+        then have "?p mod ?M = ?p + ?M"
+          using int_mod_small[OF Mp] by (simp add: mod_add_self1)
+        then show ?thesis by (simp add: low_half_def)
+      qed
+      have low_ge: "?H \le ?p + ?M" using p_ge_negH HM by linarith
+      have "high_half_u w (?p mod modulus (w + w))
+            \noteq (if ?H \le low_half w ?p then ?M - 1 else 0)
+            \longleftrightarrow False"
+        using high_eq low_eq low_ge by simp
+      then have lhs: "high_half_u w (?p mod modulus (w + w))
+            \noteq (if ?H \le low_half w ?p then ?M - 1 else 0)
+            \longleftrightarrow (?p < - ?H \or ?H \le ?p)"
+        using rhs_iff by simp
+      then show ?thesis by simp
+    next
+      case True
+      then have p_lt_negH: "?p < - ?H" by simp
+      have rhs: "(?p < - ?H \or ?H \le ?p)" using p_lt_negH by simp
+      have shifted: "0 \le ?p + ?M * ?M \and ?p + ?M * ?M < ?M * ?M"
+        using bound2 sq_dom Hp by linarith
+      have r_eq: "?p mod modulus (w + w) = ?p + ?M * ?M"
+        using shifted sq by (simp add: mod_add_self2)
+      have r_ge: "?M \le ?p + ?M * ?M"
+        using mm_ge_hh_ge_M[OF Hp HM(1)] bound2 by linarith
+      have high_pos: "0 < high_half_u w (?p mod modulus (w + w))"
+        using int_div_pos[OF Mp r_ge] r_eq
+        by (simp add: high_half_u_def)
+      show ?thesis
+      proof (cases "- ?M \le ?p")
+        case True
+        have high_eq: "high_half_u w (?p mod modulus (w + w)) = ?M - 1"
+          using int_div_unique[OF Mp, of "?M - 1" "?p + ?M * ?M"] r_eq True p_neg
+          by (simp add: high_half_u_def)
+        have low_eq: "low_half w ?p = ?p + ?M"
+        proof -
+          have "0 \le ?p + ?M \and ?p + ?M < ?M" using True p_neg by linarith
+          then have "?p mod ?M = ?p + ?M"
+            using int_mod_small[OF Mp] by (simp add: mod_add_self1)
+          then show ?thesis by (simp add: low_half_def)
+        qed
+        have low_lt: "low_half w ?p < ?H" using low_eq p_lt_negH HM by linarith
+        have lhs: "high_half_u w (?p mod modulus (w + w))
+            \noteq (if ?H \le low_half w ?p then ?M - 1 else 0)"
+          using high_eq low_eq low_lt M_ge_2 by simp
+        with rhs show ?thesis by simp
+      next
+        case False
+        then have p_lt_negM: "?p < - ?M" by simp
+        have r_lt: "?p + ?M * ?M < ?M * (?M - 1)" using p_lt_negM by linarith
+        have high_lt: "high_half_u w (?p mod modulus (w + w)) < ?M - 1"
+        proof (rule ccontr)
+          assume "\not high_half_u w (?p mod modulus (w + w)) < ?M - 1"
+          then have ge: "?M - 1 \le high_half_u w (?p mod modulus (w + w))"
+            by simp
+          have id: "?p + ?M * ?M
+                  = ?M * high_half_u w (?p mod modulus (w + w))
+                    + (?p + ?M * ?M) mod ?M"
+            by (rule div_mult_mod_eq)
+          have sign: "0 \le (?p + ?M * ?M) mod ?M" using Mp by (rule pos_mod_sign)
+          have "?M * high_half_u w (?p mod modulus (w + w))
+              \le ?p + ?M * ?M"
+            using id sign by linarith
+          then have "?M * (?M - 1) \le ?p + ?M * ?M"
+            using ge by (meson le_cases mult_left_mono)
+          then show False using r_lt by linarith
+        qed
+        have lhs: "high_half_u w (?p mod modulus (w + w))
+            \noteq (if ?H \le low_half w ?p then ?M - 1 else 0)"
+        proof (cases "?H \le low_half w ?p")
+          case True
+          then have "(if ?H \le low_half w ?p then ?M - 1 else 0) = ?M - 1"
+            by simp
+          then show ?thesis using high_lt by simp
+        next
+          case False
+          then have "(if ?H \le low_half w ?p then ?M - 1 else 0) = 0"
+            by simp
+          then show ?thesis using high_pos by simp
+        qed
+        with rhs show ?thesis by simp
+      qed
+    qed
+  qed
+qed
+
+theorem smul_equivalence:
+  assumes w_pos: "w > 0"
+    and range_a: "range_s w a"
+    and range_b: "range_s w b"
+  shows "flag_compiler_smul w a b \longleftrightarrow flag_canonical_smul w a b"
+  unfolding flag_compiler_smul_def flag_canonical_smul_def
+  using widened_product_monotonicity[OF w_pos range_a range_b] by simp
+
+theorem checked_arithmetic_agreement:
+  assumes w_pos: "w > 0"
+    and rua: "range_u w ua" and rub: "range_u w ub"
+    and rsa: "range_s w sa" and rsb: "range_s w sb"
+  shows "(flag_compiler_uadd w ua ub \longleftrightarrow flag_canonical_uadd w ua ub)
+       \and (flag_compiler_usub w ua ub \longleftrightarrow flag_canonical_usub w ua ub)
+       \and (flag_compiler_umul w ua ub \longleftrightarrow flag_canonical_umul w ua ub)
+       \and (flag_compiler_sadd w sa sb \longleftrightarrow flag_canonical_sadd w sa sb)
+       \and (flag_compiler_ssub w sa sb \longleftrightarrow flag_canonical_ssub w sa sb)
+       \and (flag_compiler_smul w sa sb \longleftrightarrow flag_canonical_smul w sa sb)"
+proof (intro conjI)
+  show "flag_compiler_uadd w ua ub \longleftrightarrow flag_canonical_uadd w ua ub"
+    using uadd_equivalence[OF w_pos rua rub] .
+  show "flag_compiler_usub w ua ub \longleftrightarrow flag_canonical_usub w ua ub"
+    using usub_equivalence[OF w_pos rua rub] .
+  show "flag_compiler_umul w ua ub \longleftrightarrow flag_canonical_umul w ua ub"
+    using umul_equivalence[OF w_pos rua rub] .
+  show "flag_compiler_sadd w sa sb \longleftrightarrow flag_canonical_sadd w sa sb"
+    using sadd_equivalence[OF w_pos rsa rsb] .
+  show "flag_compiler_ssub w sa sb \longleftrightarrow flag_canonical_ssub w sa sb"
+    using ssub_equivalence[OF w_pos rsa rsb] .
+  show "flag_compiler_smul w sa sb \longleftrightarrow flag_canonical_smul w sa sb"
+    using smul_equivalence[OF w_pos rsa rsb] .
+qed
+
+end

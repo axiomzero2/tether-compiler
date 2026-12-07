@@ -1,0 +1,224 @@
+theorem frame_bounds:
+  assumes le: "used \le capacity"
+  shows "\forall(off, r) \in set (frame_list rs (snd (arena_run capacity used rs))).
+           off + snd r \le capacity"
+  using le
+proof (induct rs arbitrary: used)
+  case Nil
+  then show ?case by simp
+next
+  case (Cons r rs)
+  show ?case
+  proof (cases "alloc_step capacity used r")
+    case (Pair res used')
+    have run_eq: "snd (arena_run capacity used (r # rs))
+                = res # snd (arena_run capacity used' rs)"
+      using Pair(1)[symmetric] by (simp add: arena_run.simps)
+    have used'_le: "used' \le capacity"
+      using Pair(2) alloc_step_used_bound[OF Cons.prems] by simp
+    have tail: "\forall(off, r) \in set (frame_list rs (snd (arena_run capacity used' rs))).
+                  off + snd r \le capacity"
+      using Cons.hyps[OF used'_le] by simp
+    have either: "res = None \or (\existsoff. res = Some off \and
+                    fst (alloc_step capacity used r) = Some off)"
+      using Pair(1) by auto
+    then show ?thesis
+    proof
+      assume "res = None"
+      then show ?thesis using run_eq tail by simp
+    next
+      assume ex: "\existsoff. res = Some off \and
+                    fst (alloc_step capacity used r) = Some off"
+      then obtain off where res_eq: "res = Some off"
+        and fst_eq: "fst (alloc_step capacity used r) = Some off"
+        by blast
+      have head_ok: "off + snd r \le capacity"
+        using alloc_step_success_bounds[OF fst_eq] by simp
+      show ?thesis
+        using run_eq res_eq tail head_ok by auto
+    qed
+  qed
+qed
+
+definition frames_disjoint :: "((int \times request) list) \Rightarrow bool" where
+  "frames_disjoint fs \longleftrightarrow
+    (\foralli j. i < length fs \and j < length fs \and i \neq j \longrightarrow
+      (let f1 = fs ! i; f2 = fs ! j in
+         fst f1 + snd (snd f1) \le fst f2 \or
+         fst f2 + snd (snd f2) \le fst f1))"
+  (* Pairwise disjointness of the half-open frames [offset, offset + size):
+     two frames are disjoint when one ends at or before the other starts.
+     This is the ownership property: no byte of the arena belongs to two
+     frames. *)
+
+definition frames_ordered :: "((int \times request) list) \Rightarrow bool" where
+  "frames_ordered fs \longleftrightarrow
+    (\foralli j. i < length fs \and j < length fs \and i < j \longrightarrow
+      fst (fs ! i) + snd (snd (fs ! i)) \le fst (fs ! j))"
+  (* The execution-order strengthening of disjointness used by the proof:
+     every earlier frame ends at or before every later frame starts. The
+     disjunction in frames_disjoint is symmetric, so the ordered form
+     implies it. *)
+
+lemma ordered_implies_disjoint:
+  assumes "frames_ordered fs"
+  shows "frames_disjoint fs"
+  unfolding frames_disjoint_def frames_ordered_def
+  using assms by (metis linorder_neq_iff)
+
+lemma all_frames_offset_ge:
+  assumes le: "used \le capacity"
+    and valid: "\forallr \in set rs. valid_request r"
+  shows "\forall(off, r) \in set (frame_list rs (snd (arena_run capacity used rs))). used \le off"
+  using le valid
+proof (induct rs arbitrary: used)
+  case Nil
+  then show ?case by simp
+next
+  case (Cons r rs)
+  show ?case
+  proof (cases "alloc_step capacity used r")
+    case (Pair res used')
+    have run_eq: "snd (arena_run capacity used (r # rs))
+                = res # snd (arena_run capacity used' rs)"
+      using Pair(1)[symmetric] by (simp add: arena_run.simps)
+    have used'_le: "used' \le capacity"
+      using Pair(2) alloc_step_used_bound[OF Cons.prems(1)] by simp
+    have valid': "\forallr \in set rs. valid_request r"
+      using Cons.prems(2) by auto
+    have tail: "\forall(off, r) \in set (frame_list rs (snd (arena_run capacity used' rs))). used' \le off"
+      using Cons.hyps[OF used'_le valid'] by simp
+    have either: "res = None \or (\existsoff. res = Some off \and
+                    fst (alloc_step capacity used r) = Some off)"
+      using Pair(1) by auto
+    then show ?case
+    proof
+      assume "res = None"
+      then show ?case
+        using run_eq tail Pair(1) Cons.prems(2)
+        by (auto simp: alloc_step_def split: if_splits)
+    next
+      assume ex: "\existsoff. res = Some off \and
+                    fst (alloc_step capacity used r) = Some off"
+      then obtain off where res_eq: "res = Some off"
+        and fst_eq: "fst (alloc_step capacity used r) = Some off"
+        by blast
+      have valid_r: "valid_request r"
+        using Cons.prems(2) by auto
+      have mono: "used \le off"
+        using alloc_step_success_monotone[OF fst_eq valid_r] by simp
+      show ?case
+        using run_eq res_eq tail mono by auto
+    qed
+  qed
+qed
+
+theorem frames_pairwise_disjoint:
+  assumes le: "used \le capacity"
+    and valid: "\forallr \in set rs. valid_request r"
+  shows "frames_disjoint (frame_list rs (snd (arena_run capacity used rs)))"
+proof (rule ordered_implies_disjoint)
+  show "frames_ordered (frame_list rs (snd (arena_run capacity used rs)))"
+    using le valid
+  proof (induct rs arbitrary: used)
+    case Nil
+    then show ?case by (simp add: frames_ordered_def)
+  next
+    case (Cons r rs)
+    show ?case
+    proof (cases "alloc_step capacity used r")
+      case (Pair res used')
+      have run_eq: "snd (arena_run capacity used (r # rs))
+                  = res # snd (arena_run capacity used' rs)"
+        using Pair(1)[symmetric] by (simp add: arena_run.simps)
+      have used'_bound: "snd (alloc_step capacity used r) \le capacity"
+        using alloc_step_used_bound[OF Cons.prems(1)] .
+      have used'_le: "used' \le capacity"
+        using Pair(2) used'_bound by simp
+      have valid': "\forallr \in set rs. valid_request r"
+        using Cons.prems(2) by auto
+      have tail_ordered: "frames_ordered (frame_list rs (snd (arena_run capacity used' rs)))"
+        using Cons.hyps[OF used'_le valid'] by simp
+      have tail_ge: "\forall(off, r) \in set (frame_list rs (snd (arena_run capacity used' rs))). used' \le off"
+        using all_frames_offset_ge[OF used'_le valid'] by simp
+      have either: "res = None \or (\existsoff. res = Some off \and
+                      fst (alloc_step capacity used r) = Some off)"
+        using Pair(1) by auto
+      then show ?case
+      proof
+        assume "res = None"
+        then show ?case
+          using run_eq tail_ordered by (simp add: frames_ordered_def)
+      next
+        assume ex: "\existsoff. res = Some off \and
+                      fst (alloc_step capacity used r) = Some off"
+        then obtain off where res_eq: "res = Some off"
+          and fst_eq: "fst (alloc_step capacity used r) = Some off"
+          by blast
+        have valid_r: "valid_request r"
+          using Cons.prems(2) by auto
+        have head_size: "snd (alloc_step capacity used r) = off + snd r"
+          using alloc_step_success_bounds[OF fst_eq] by simp
+        have used'_eq: "used' = off + snd r"
+          using head_size Pair(2)[symmetric] by simp
+        have full_ordered: "frames_ordered ((off, r) # frame_list rs (snd (arena_run capacity used' rs)))"
+        proof (unfold frames_ordered_def, intro allI impI)
+          fix i j :: nat
+          assume lens: "i < length ((off, r) # frame_list rs (snd (arena_run capacity used' rs)))"
+            and lenj: "j < length ((off, r) # frame_list rs (snd (arena_run capacity used' rs)))"
+            and ij: "i < j"
+          have tail_len: "length (frame_list rs (snd (arena_run capacity used' rs)))
+                        = length ((off, r) # frame_list rs (snd (arena_run capacity used' rs))) - 1"
+            by simp
+          show "fst (((off, r) # frame_list rs (snd (arena_run capacity used' rs))) ! i) +
+                  snd (snd (((off, r) # frame_list rs (snd (arena_run capacity used' rs))) ! i)) \le
+                fst (((off, r) # frame_list rs (snd (arena_run capacity used' rs))) ! j)"
+          proof (cases i)
+            case 0
+            then have i0: "i = 0" by simp
+            then have "j \neq 0" using ij by simp
+            then obtain j' where j': "j = Suc j'" using \j \neq 0\
+              by (metis nat.exhaust)
+            have tail_val: "((off, r) # frame_list rs (snd (arena_run capacity used' rs))) ! (Suc j')
+                          = frame_list rs (snd (arena_run capacity used' rs)) ! j'"
+              by simp
+            have j'mem: "frame_list rs (snd (arena_run capacity used' rs)) ! j'
+                       \in set (frame_list rs (snd (arena_run capacity used' rs)))"
+              using lenj j' tail_len by simp
+            then have "used' \le fst (frame_list rs (snd (arena_run capacity used' rs)) ! j')"
+              using tail_ge by auto
+            then have "off + snd r \le fst (frame_list rs (snd (arena_run capacity used' rs)) ! j')"
+              using used'_eq by simp
+            then show ?thesis
+              using i0 j' tail_val by simp
+          next
+            case (Suc i')
+            then have "j \neq 0" using ij by simp
+            then obtain j' where j': "j = Suc j'" using \j \neq 0\
+              by (metis nat.exhaust)
+            have "i' < j'" using ij Suc j' by simp
+            have tail_val_i: "((off, r) # frame_list rs (snd (arena_run capacity used' rs))) ! (Suc i')
+                            = frame_list rs (snd (arena_run capacity used' rs)) ! i'"
+              by simp
+            have tail_val_j: "((off, r) # frame_list rs (snd (arena_run capacity used' rs))) ! (Suc j')
+                            = frame_list rs (snd (arena_run capacity used' rs)) ! j'"
+              by simp
+            have lens': "i' < length (frame_list rs (snd (arena_run capacity used' rs)))"
+              using lens Suc tail_len by simp
+            have lenj': "j' < length (frame_list rs (snd (arena_run capacity used' rs)))"
+              using lenj j' tail_len by simp
+            show ?thesis
+              using tail_ordered lens' lenj' \i' < j'\ tail_val_i tail_val_j
+              by (simp add: frames_ordered_def)
+          qed
+        qed
+        have "frames_ordered (frame_list (r # rs) (res # snd (arena_run capacity used' rs)))"
+          using full_ordered res_eq by simp
+        then show ?case
+          using run_eq by simp
+      qed
+    qed
+  qed
+qed
+
+end

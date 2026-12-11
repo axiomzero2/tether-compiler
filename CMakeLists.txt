@@ -94,6 +94,7 @@ add_library(tether_lib STATIC
     cold/sema/borrow.cpp
     cold/sema/borrow_walk.cpp
     cold/sema/borrow_walk_expr.cpp
+    cold/sema/multifile.cpp
     cold/ir/tir_build.cpp
     cold/ir/tir_build_decl.cpp
     cold/ir/tir_build_expr.cpp
@@ -144,6 +145,7 @@ foreach(UNIT_TEST IN ITEMS
         tests/unit/parser/parser_module_test.cpp
         tests/unit/sema/typecheck_test.cpp
         tests/unit/sema/typecheck_reserved_test.cpp
+        tests/unit/sema/multifile_test.cpp
         tests/unit/sema/borrow_test.cpp
         tests/unit/ir/tir_test.cpp
         tests/unit/codegen/codegen_test.cpp

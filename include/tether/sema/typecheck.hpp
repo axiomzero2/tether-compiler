@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 #include "tether/ast/ast.hpp"
 #include "tether/core/arena.hpp"
@@ -51,6 +52,11 @@ public:
     TypeChecker(tether::core::BumpArena& arena, tether::core::DiagSink& sink) noexcept;
 
     [[nodiscard]] auto check(tether::ast::Module& module) noexcept -> bool;
+
+    // Multi-file entry: checks the program's compilation units in import-
+    // dependency order (CrossFileModel) with one shared name space; the
+    // single-module overload delegates with a one-element span.
+    [[nodiscard]] auto check(std::span<tether::ast::Module* const> modules) noexcept -> bool;
 
     [[nodiscard]] auto result() const noexcept -> const CheckedProgram&;
     [[nodiscard]] auto error_count() const noexcept -> std::uint32_t;

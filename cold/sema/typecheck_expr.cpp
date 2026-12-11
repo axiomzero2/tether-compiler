@@ -344,8 +344,13 @@ auto check_loop_forms(TypeCheckState& state, const ast::Expr& expr, const Type* 
         if (state.loop_depth == 0U) {
             emit_diag(state, core::DiagId::type_mismatch, expr.range);
         }
-        if (expr.lhs != nullptr) {
-            static_cast<void>(check_expression(state, *expr.lhs, nullptr));
+        {
+            // Break values ride lhs with rhs as fallback, matching the parser's
+            // break form and the borrow/TIR lowering convention.
+            const ast::Expr* payload = expr.lhs != nullptr ? expr.lhs : expr.rhs;
+            if (payload != nullptr) {
+                static_cast<void>(check_expression(state, *payload, nullptr));
+            }
         }
         return canonical_single(state, Type{TypeKind::never});
     default:
@@ -502,6 +507,9 @@ auto check_closure(TypeCheckState& state, const ast::Expr& expr) noexcept -> Typ
     Type* result = state.unit_type;
     if (expr.body != nullptr) {
         result = check_block(state, *static_cast<const ast::Block*>(expr.body), nullptr);
+    } else if (expr.rhs != nullptr) {
+        // Expression-bodied closures ride rhs, matching the parser's closure form.
+        result = check_expression(state, *expr.rhs, nullptr);
     }
     pop_scope(state);
     Type fn{};
@@ -595,8 +603,11 @@ auto check_expression(TypeCheckState& state, const ast::Expr& expr, const Type* 
     case ast::NodeKind::expr_match:
         return check_match_expression(state, expr, expected);
     case ast::NodeKind::expr_return: {
-        Type* value = expr.lhs != nullptr ? check_expression(state, *expr.lhs, nullptr) : nullptr;
-        if (expr.lhs != nullptr && state.current_function != nullptr) {
+        // Return values ride lhs with rhs as fallback, matching the parser's
+        // return form and the borrow/TIR lowering convention.
+        const ast::Expr* payload = expr.lhs != nullptr ? expr.lhs : expr.rhs;
+        Type* value = payload != nullptr ? check_expression(state, *payload, nullptr) : nullptr;
+        if (payload != nullptr && state.current_function != nullptr) {
             check_assignable(state, state.current_function->return_type, value, expr.range);
         }
         return canonical_single(state, Type{TypeKind::never});

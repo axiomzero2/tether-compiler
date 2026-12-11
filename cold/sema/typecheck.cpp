@@ -9,6 +9,7 @@
 // CEP:EVIDENCE: unit tests tests/unit/sema/typecheck_test.cpp; conformance tests SYN-001 through SYN-003.
 
 // CEP:NOTE: the public checker contract anchors the model types used by the split units.
+#include "tether/sema/multifile.hpp"
 #include "tether/sema/typecheck.hpp"
 #include "tether/sema/typecheck_internal.hpp"
 
@@ -471,32 +472,42 @@ auto register_module_item(TypeCheckState& state, const ast::Node& item) noexcept
 // CEP:COST: O(AST nodes) overall; model allocation is one arena block.
 // CEP:EVIDENCE: the full typecheck unit suite.
 // CEP:ID: SEMA-107
-auto run_type_check(TypeCheckState& state, ast::Module& module, CheckedProgram& model) noexcept -> bool {
+auto run_type_check(TypeCheckState& state, std::span<ast::Module* const> modules,
+                    CheckedProgram& model) noexcept -> bool {
+    const ast::Module& first = *modules.front();
     state.error_type = state.arena->make<Type>();
     state.unit_type = state.arena->make<Type>();
     if (state.error_type == nullptr || state.unit_type == nullptr) {
-        emit_diag(state, core::DiagId::driver_capacity_exceeded, module.range);
+        emit_diag(state, core::DiagId::driver_capacity_exceeded, first.range);
         return false;
     }
     state.error_type->kind = TypeKind::error;
     state.unit_type->kind = TypeKind::unit;
     state.canonical_types.push_back(state.error_type);
     state.canonical_types.push_back(state.unit_type);
-    for (std::uint32_t index = 0U; index < module.item_count; index += 1U) {
-        if (module.items != nullptr && module.items[index] != nullptr) {
-            check_attributes(state, attributes_of(module.items[index]));
-            register_module_item(state, *module.items[index]);
+    // Phase one registers every file in import-dependency order so signatures,
+    // field types, and global initializers see the modules they import; file
+    // ids stay the input positions for diagnostics and visibility gates.
+    for (const std::uint32_t file_id : state.cross_file->check_order()) {
+        ast::Module& module = *modules[file_id];
+        state.current_file_id = file_id;
+        for (std::uint32_t index = 0U; index < module.item_count; index += 1U) {
+            if (module.items != nullptr && module.items[index] != nullptr) {
+                check_attributes(state, attributes_of(module.items[index]));
+                register_module_item(state, *module.items[index]);
+            }
         }
     }
     mark_destructor_structs(state);
     for (const FunctionInfo& info : state.functions) {
+        state.current_file_id = info.file_id;
         check_function_body(state, info);
     }
     const std::size_t function_count = state.functions.size();
     auto* functions = static_cast<FunctionModel*>(state.arena->allocate(
         function_count * sizeof(FunctionModel), alignof(FunctionModel)));
     if (functions == nullptr && function_count != 0U) {
-        emit_diag(state, core::DiagId::driver_capacity_exceeded, module.range);
+        emit_diag(state, core::DiagId::driver_capacity_exceeded, first.range);
         return false;
     }
     for (std::size_t index = 0U; index < function_count; index += 1U) {
@@ -506,7 +517,7 @@ auto run_type_check(TypeCheckState& state, ast::Module& module, CheckedProgram& 
         functions[index].effects_mask = state.functions[index].effects_mask;
         functions[index].unsafe_authorities_mask = state.functions[index].authorities_mask;
     }
-    model.module = &module;
+    model.module = modules.front();
     model.functions = functions;
     model.function_count = static_cast<std::uint32_t>(function_count);
     return state.errors == 0U;
@@ -529,13 +540,34 @@ TypeChecker::TypeChecker(tether::core::BumpArena& arena, tether::core::DiagSink&
 // CEP:COST: O(AST nodes).
 // CEP:EVIDENCE: unit tests tests/unit/sema/typecheck_test.cpp.
 auto TypeChecker::check(tether::ast::Module& module) noexcept -> bool {
+    tether::ast::Module* single[] = {&module};
+    return check(std::span<tether::ast::Module* const>(single, 1U));
+}
+
+// CEP:ID: SEMA-110
+// CEP:WHAT: Runs both resolution phases over a multi-file program: the CrossFileModel validates headers and orders files by import dependencies before registration.
+// CEP:WHY: Cross-file references are only sound after import validation and dependency-ordered registration; one shared name space with per-file visibility gates enforces TTH-002 section 2.3.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns false when header validation, registration, or body checking emitted any error; no partial model escapes on failure.
+// CEP:ASSUMES: every module was parsed over one shared interner; the modules outlive the model.
+// CEP:COST: O(AST nodes) plus O(files^2) header validation.
+// CEP:EVIDENCE: tests/unit/sema/multifile_test.cpp.
+auto TypeChecker::check(std::span<tether::ast::Module* const> modules) noexcept -> bool {
+    if (modules.empty()) {
+        return false;
+    }
     TypeCheckState state{};
     state.arena = arena_;
     state.sink = sink_;
-    const bool ok = run_type_check(state, module, model_);
+    const std::uint32_t header_errors_before = sink_->error_count();
+    const CrossFileModel cross_file = CrossFileModel::build(modules, *sink_);
+    state.cross_file = &cross_file;
+    const bool ok = run_type_check(state, modules, model_);
     errors_ = state.errors;
     instantiation_count_ = state.instantiations;
-    return ok;
+    // Header validation diagnostics are direct sink records; the check fails
+    // when either phase emitted an error.
+    return ok && sink_->error_count() == header_errors_before;
 }
 
 // CEP:WHAT: Returns the checked-program model produced by the last check invocation.

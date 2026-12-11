@@ -32,6 +32,28 @@ auto check_visible(TypeCheckState& state, std::uint32_t visibility, std::uint32_
     }
 }
 
+// CEP:WHAT: Gates one resolved declaration on the cross-file visibility rules: same-file references keep the module-depth rules, cross-file references require pub or pub(crate) and an explicit import of the defining module.
+// CEP:WHY: TTH-002 section 2.3 makes imports the only cross-module visibility channel; a deterministic single gate keeps every cross-file reference site identical.
+// CEP:STATUS: complete
+// CEP:FAILURE: emits name_visibility for non-pub targets and name_not_imported for pub targets whose module is not imported.
+// CEP:ASSUMES: state.cross_file is null for the single-module legacy entry, which keeps every reference same-file.
+// CEP:COST: O(imports) per cross-file reference.
+// CEP:EVIDENCE: tests/unit/sema/multifile_test.cpp.
+auto check_cross_file_access(TypeCheckState& state, std::uint32_t decl_file_id, std::uint32_t visibility,
+                             const core::SourceRange& range) noexcept -> void {
+    if (state.cross_file == nullptr || decl_file_id == state.current_file_id) {
+        return;
+    }
+    const std::uint32_t form = visibility & kVisibilityFormMask;
+    if (form != kVisibilityPub && form != kVisibilityPubCrate) {
+        emit_diag(state, core::DiagId::name_visibility, range);
+        return;
+    }
+    if (!state.cross_file->is_imported(state.current_file_id, decl_file_id)) {
+        emit_diag(state, core::DiagId::name_not_imported, range);
+    }
+}
+
 // CEP:WHAT: Registers a module-level declaration name and rejects duplicates and compiler-vocabulary collisions.
 // CEP:WHY: Duplicate declarations are ambiguous and user names must never occupy compiler-reserved ids.
 // CEP:STATUS: complete
@@ -160,7 +182,12 @@ auto check_generic_param(TypeCheckState& state, const ast::GenericParam& param) 
     }
     for (std::uint32_t index = 0U; index < param.bound_count; index += 1U) {
         const ast::TypeExpr* bound = param.bounds != nullptr ? param.bounds[index] : nullptr;
-        if (bound != nullptr && trait_by_name(state, bound->name_id) == nullptr) {
+        if (bound == nullptr) {
+            continue;
+        }
+        if (const TraitInfo* bound_trait = trait_by_name(state, bound->name_id)) {
+            check_cross_file_access(state, bound_trait->file_id, bound_trait->visibility, bound->range);
+        } else {
             emit_diag(state, core::DiagId::type_unknown, bound->range);
         }
     }
@@ -238,6 +265,7 @@ auto register_function_declaration(TypeCheckState& state, const ast::FnDecl& dec
     info.return_type = return_type;
     info.effects_mask = decl.effects_mask & builtin::kKnownEffectMask;
     info.authorities_mask = decl.unsafe_authorities_mask & builtin::kKnownEffectMask;
+    info.file_id = state.current_file_id;
     // Extern declarations are global ABI symbols; module privacy does not apply to them.
     info.visibility = decl.is_extern ? kVisibilityPub : decl.visibility;
     info.module_depth = state.module_depth;
@@ -278,6 +306,7 @@ auto register_struct_declaration(TypeCheckState& state, const ast::StructDecl& d
     info.is_tuple = decl.is_tuple_struct;
     info.visibility = decl.visibility;
     info.module_depth = state.module_depth;
+    info.file_id = state.current_file_id;
     info.generic_count = decl.generic_count;
     for (std::uint32_t index = 0U; index < decl.attributes.count; index += 1U) {
         const ast::Attribute* attribute = decl.attributes.items[index];
@@ -338,6 +367,7 @@ auto register_enum_declaration(TypeCheckState& state, const ast::EnumDecl& decl)
     info.name_id = decl.name_id;
     info.visibility = decl.visibility;
     info.module_depth = state.module_depth;
+    info.file_id = state.current_file_id;
     info.generic_count = decl.generic_count;
     for (std::uint32_t index = 0U; index < decl.generic_count; index += 1U) {
         const ast::GenericParam* param = decl.generics[index];
@@ -396,6 +426,7 @@ auto register_union_declaration(TypeCheckState& state, const ast::UnionDecl& dec
     info.name_id = decl.name_id;
     info.visibility = decl.visibility;
     info.module_depth = state.module_depth;
+    info.file_id = state.current_file_id;
     for (std::uint32_t outer = 0U; outer < decl.field_count; outer += 1U) {
         const ast::Field* field = decl.fields[outer];
         if (field == nullptr) {
@@ -430,6 +461,7 @@ auto register_trait_declaration(TypeCheckState& state, const ast::TraitDecl& dec
     info.name_id = decl.name_id;
     info.visibility = decl.visibility;
     info.module_depth = state.module_depth;
+    info.file_id = state.current_file_id;
     for (std::uint32_t index = 0U; index < decl.method_count; index += 1U) {
         const ast::FnDecl* method = decl.methods[index];
         if (method != nullptr) {
@@ -455,8 +487,12 @@ auto register_impl_declaration(TypeCheckState& state, const ast::ImplDecl& decl)
     if (decl.target_type != nullptr) {
         target = canonical_type(state, *decl.target_type);
     }
-    if (decl.has_trait && trait_by_name(state, decl.trait_name_id) == nullptr) {
-        emit_diag(state, core::DiagId::type_unknown, decl.range);
+    if (decl.has_trait) {
+        if (const TraitInfo* trait = trait_by_name(state, decl.trait_name_id)) {
+            check_cross_file_access(state, trait->file_id, trait->visibility, decl.range);
+        } else {
+            emit_diag(state, core::DiagId::type_unknown, decl.range);
+        }
     }
     for (const ImplInfo& existing : state.impls) {
         if (existing.has_trait == decl.has_trait && existing.trait_name_id == decl.trait_name_id
@@ -506,6 +542,7 @@ auto register_alias_declaration(TypeCheckState& state, const ast::TypeAliasDecl&
     info.name_id = decl.name_id;
     info.visibility = decl.visibility;
     info.module_depth = state.module_depth;
+    info.file_id = state.current_file_id;
     info.generic_count = decl.generic_count;
     info.target = decl.target != nullptr ? canonical_type(state, *decl.target) : state.error_type;
     state.generic_params.resize(generic_base);
@@ -533,8 +570,12 @@ auto register_global_value(TypeCheckState& state, const ast::VarDecl& decl) noex
     info.name_id = decl.name_id;
     info.type = canonical_type(state, *decl.declared_type);
     info.is_mut = decl.is_mut;
+    // VarDecl carries no visibility form in 0.1 (the parser drops it), so
+    // globals stay file-local: cross-file references to globals report
+    // name_visibility pending the TTH-002-OQ-001 visibility freeze.
     info.visibility = kVisibilityPrivate;
     info.module_depth = state.module_depth;
+    info.file_id = state.current_file_id;
     state.globals.push_back(info);
     if (decl.initializer != nullptr) {
         const Type* initializer_type = check_expression(state, *decl.initializer, info.type);

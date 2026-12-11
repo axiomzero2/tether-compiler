@@ -16,6 +16,7 @@
 #include "tether/ast/ast.hpp"
 #include "tether/core/arena.hpp"
 #include "tether/core/diag.hpp"
+#include "tether/sema/multifile.hpp"
 #include "tether/sema/types.hpp"
 
 namespace tether::sema {
@@ -47,6 +48,7 @@ inline constexpr std::uint32_t kVisibilityPubIn = 4U;
 
 struct StructInfo {
     std::uint32_t name_id = 0;
+    std::uint32_t file_id = 0;
     bool is_tuple = false;
     bool is_copy = false;
     bool has_repr = false;
@@ -66,6 +68,7 @@ struct EnumVariantInfo {
 
 struct EnumInfo {
     std::uint32_t name_id = 0;
+    std::uint32_t file_id = 0;
     bool non_exhaustive = false;
     bool has_repr = false;
     std::uint32_t visibility = 0;
@@ -77,6 +80,7 @@ struct EnumInfo {
 
 struct UnionInfo {
     std::uint32_t name_id = 0;
+    std::uint32_t file_id = 0;
     bool has_repr = false;
     std::uint32_t visibility = 0;
     std::uint32_t module_depth = 0;
@@ -86,6 +90,7 @@ struct UnionInfo {
 
 struct TraitInfo {
     std::uint32_t name_id = 0;
+    std::uint32_t file_id = 0;
     std::uint32_t visibility = 0;
     std::uint32_t module_depth = 0;
     std::vector<const ast::FnDecl*> methods{};
@@ -101,6 +106,7 @@ struct ImplInfo {
 
 struct AliasInfo {
     std::uint32_t name_id = 0;
+    std::uint32_t file_id = 0;
     Type* target = nullptr;
     std::uint32_t visibility = 0;
     std::uint32_t module_depth = 0;
@@ -109,6 +115,7 @@ struct AliasInfo {
 
 struct ValueInfo {
     std::uint32_t name_id = 0;
+    std::uint32_t file_id = 0;
     Type* type = nullptr;
     bool is_mut = false;
     std::uint32_t visibility = 0;
@@ -117,6 +124,7 @@ struct ValueInfo {
 
 struct FunctionInfo {
     std::uint32_t name_id = 0;
+    std::uint32_t file_id = 0;
     const ast::FnDecl* decl = nullptr;
     Type* return_type = nullptr;
     std::uint32_t effects_mask = 0;
@@ -168,6 +176,11 @@ struct TypeCheckState {
     std::vector<GenericParamInfo> generic_params{};
     const FunctionInfo* current_function = nullptr;
     Type* current_impl_target = nullptr;
+    // Multi-file program context: the validated CrossFileModel and the file
+    // currently being registered or checked; cross-file visibility gates
+    // compare declaration file ids against it.
+    const CrossFileModel* cross_file = nullptr;
+    std::uint32_t current_file_id = 0;
     std::uint32_t unsafe_context = 0;
     std::uint32_t loop_depth = 0;
     std::uint32_t module_depth = 0;
@@ -203,6 +216,8 @@ auto canonical_type(TypeCheckState& state, const ast::TypeExpr& type_expr) noexc
 [[nodiscard]] auto is_result_like(TypeCheckState& state, const Type* type, Type** unwrapped) noexcept -> bool;
 auto check_visible(TypeCheckState& state, std::uint32_t visibility, std::uint32_t decl_depth,
                    const core::SourceRange& range) noexcept -> void;
+auto check_cross_file_access(TypeCheckState& state, std::uint32_t decl_file_id, std::uint32_t visibility,
+                             const core::SourceRange& range) noexcept -> void;
 [[nodiscard]] auto canonical_single(TypeCheckState& state, Type candidate) noexcept -> Type*;
 [[nodiscard]] auto canonical_composite(TypeCheckState& state, Type candidate, Type* const* arguments,
                                        std::uint32_t argument_count) noexcept -> Type*;

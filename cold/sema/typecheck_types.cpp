@@ -20,7 +20,7 @@ namespace {
 
 // Stage ranges of the DiagId enumeration (core/diag.hpp); emit_diag assigns stages by range.
 constexpr std::uint32_t k_first_name_diag_id = 3001U;    // DiagId::name_undefined
-constexpr std::uint32_t k_last_name_diag_id = 3006U;     // DiagId::name_cycle
+constexpr std::uint32_t k_last_name_diag_id = 3010U;     // DiagId::module_duplicate_import
 constexpr std::uint32_t k_first_effect_diag_id = 6001U;  // DiagId::effect_missing
 constexpr std::uint32_t k_last_effect_diag_id = 6003U;   // DiagId::effect_operator_restriction
 constexpr std::uint32_t k_first_unsafe_diag_id = 8001U;  // DiagId::unsafe_outside_block
@@ -550,6 +550,7 @@ auto canonical_type(TypeCheckState& state, const ast::TypeExpr& type_expr) noexc
         };
         if (const StructInfo* info = struct_by_name(state, name)) {
             check_visible(state, info->visibility, info->module_depth, type_expr.range);
+            check_cross_file_access(state, info->file_id, info->visibility, type_expr.range);
             if (info->generic_count > 0U && count == 0U) {
                 emit_diag(state, core::DiagId::type_generic_argument_required, type_expr.range);
                 return state.error_type;
@@ -562,6 +563,7 @@ auto canonical_type(TypeCheckState& state, const ast::TypeExpr& type_expr) noexc
         }
         if (const EnumInfo* info = enum_by_name(state, name)) {
             check_visible(state, info->visibility, info->module_depth, type_expr.range);
+            check_cross_file_access(state, info->file_id, info->visibility, type_expr.range);
             if (info->generic_count > 0U && count == 0U) {
                 emit_diag(state, core::DiagId::type_generic_argument_required, type_expr.range);
                 return state.error_type;
@@ -573,12 +575,14 @@ auto canonical_type(TypeCheckState& state, const ast::TypeExpr& type_expr) noexc
         }
         if (const UnionInfo* info = union_by_name(state, name)) {
             check_visible(state, info->visibility, info->module_depth, type_expr.range);
+            check_cross_file_access(state, info->file_id, info->visibility, type_expr.range);
             return nominal(TypeKind::union_,
                            kDeclTagUnion | static_cast<std::uint32_t>(info - state.unions.data()));
         }
         for (const AliasInfo& alias : state.aliases) {
             if (alias.name_id == name) {
                 check_visible(state, alias.visibility, alias.module_depth, type_expr.range);
+                check_cross_file_access(state, alias.file_id, alias.visibility, type_expr.range);
                 return alias.target != nullptr ? alias.target : state.error_type;
             }
         }

@@ -66,11 +66,13 @@ auto resolve_value_name(TypeCheckState& state, std::uint32_t name_id, const core
     for (const ValueInfo& global : state.globals) {
         if (global.name_id == name_id) {
             check_visible(state, global.visibility, global.module_depth, range);
+            check_cross_file_access(state, global.file_id, global.visibility, range);
             return global.type;
         }
     }
     if (const FunctionInfo* function = resolve_function(state, name_id)) {
         check_visible(state, function->visibility, function->module_depth, range);
+        check_cross_file_access(state, function->file_id, function->visibility, range);
         // A function used in value position carries its declared signature as a fn type;
         // the effects mask rides const_value exactly like spelled fn types.
         Type* parts[core::k_max_generic_depth]{};
@@ -422,6 +424,7 @@ auto check_call_expression(TypeCheckState& state, const ast::Expr& expr, const T
         }
         if (const FunctionInfo* function = resolve_function(state, name)) {
             check_visible(state, function->visibility, function->module_depth, expr.range);
+            check_cross_file_access(state, function->file_id, function->visibility, expr.range);
             const ast::FnDecl* decl = function->decl;
             GenericSubstitution substitution{};
             Type* return_type = function->return_type;
@@ -555,6 +558,7 @@ auto check_method_call_expression(TypeCheckState& state, const ast::Expr& expr, 
         if (!receiver_ok) {
             continue;
         }
+        check_cross_file_access(state, method.file_id, method.visibility, expr.range);
         Type* parameters[core::k_max_generic_depth]{};
         std::uint32_t count = 0U;
         const ast::FnDecl* decl = method.decl;

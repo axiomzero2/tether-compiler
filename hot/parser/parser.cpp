@@ -66,10 +66,9 @@ Parser::Parser(std::string_view source, tether::core::BumpArena& arena,
 // CEP:ASSUMES: an external interner was reserved exactly once by the first parser of the program; seeding is idempotent because intern returns the existing id for equal text.
 // CEP:COST: one interner reservation for the owning constructor; the fixed seeding scan per parser.
 // CEP:EVIDENCE: tests/unit/sema/multifile_test.cpp shares one interner across two parsers.
-Parser::Parser(std::string_view source, tether::core::BumpArena& arena,
-               tether::core::DiagSink& sink, const std::uint32_t file_id,
-               tether::lexer::Interner* external_interner) noexcept
-    : arena_(&arena), sink_(&sink), source_(source), owned_interner_(),
+Parser::Parser(std::string_view source, core::BumpArena& arena, core::DiagSink& sink,
+               std::uint32_t file_id, lexer::Interner* external_interner) noexcept
+    : arena_(&arena), sink_(&sink), source_(source), owned_interner_(std::in_place),
       interner_(external_interner != nullptr ? *external_interner : owned_interner_.value()),
       lexer_(source, arena, interner_, sink, file_id) {
     if (external_interner == nullptr && !interner_.reserve(arena, tether::core::k_max_interner_entries)) {

@@ -27,7 +27,7 @@ jobs:
           echo "CMAKE_PREFIX_PATH=/usr/lib/llvm-23" >> "$GITHUB_ENV"
 
       - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_PREFIX_PATH=/usr/lib/llvm-23 -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_PREFIX_PATH=/usr/lib/llvm-23 -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
         run: cmake --build build
@@ -59,7 +59,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends llvm-23-dev llvm-23 clang-23 ninja-build
       - name: Configure and build with ${{ matrix.mode }}
-        run: cmake -B build -G Ninja -DMODE=${{ matrix.mode }} -DCMAKE_PREFIX_PATH=/usr/lib/llvm-23 && cmake --build build
+        run: cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-23 -DMODE=${{ matrix.mode }} -DCMAKE_PREFIX_PATH=/usr/lib/llvm-23 && cmake --build build
       - name: Tests under ${{ matrix.mode }}
         run: ctest --test-dir build --output-on-failure
 
@@ -74,8 +74,12 @@ jobs:
           git checkout FETCH_HEAD
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install build tools (ninja; the pinned C++26 dialect needs clang++)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build
       - name: Build cep_lint
-        run: cmake -B build-lint -G Ninja && cmake --build build-lint --target cep_lint
+        run: cmake -B build-lint -G Ninja -DCMAKE_CXX_COMPILER=clang++-23 && cmake --build build-lint --target cep_lint
       - name: Self-test gate (50.6 item 3)
         run: build-lint/cep_lint --self-test
       - name: Self-lint gate (50.6 item 2)

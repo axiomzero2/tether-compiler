@@ -69,13 +69,13 @@ Parser::Parser(std::string_view source, tether::core::BumpArena& arena,
 Parser::Parser(std::string_view source, tether::core::BumpArena& arena,
                tether::core::DiagSink& sink, const std::uint32_t file_id,
                tether::lexer::Interner* external_interner) noexcept
-    : arena_(&arena), sink_(&sink), source_(source), interner_(),
-      lexer_(source, arena, external_interner != nullptr ? *external_interner : interner_, sink, file_id) {
-    tether::lexer::Interner& active = external_interner != nullptr ? *external_interner : interner_;
-    if (external_interner == nullptr && !active.reserve(arena, tether::core::k_max_interner_entries)) {
+    : arena_(&arena), sink_(&sink), source_(source), owned_interner_(),
+      interner_(external_interner != nullptr ? *external_interner : owned_interner_.value()),
+      lexer_(source, arena, interner_, sink, file_id) {
+    if (external_interner == nullptr && !interner_.reserve(arena, tether::core::k_max_interner_entries)) {
         report_capacity();
     }
-    parser_seed_vocabulary(active, arena);
+    parser_seed_vocabulary(interner_, arena);
     current_ = lexer_.next(arena);
 }
 

@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include "tether/ast/ast.hpp"
@@ -283,7 +284,11 @@ private:
     tether::core::BumpArena* arena_ = nullptr;
     tether::core::DiagSink* sink_ = nullptr;
     std::string_view source_;
-    tether::lexer::Interner interner_{};
+    // The owning fallback interner for single-file construction; interner_
+    // binds to the external interner when a program shares one so every
+    // view and intern goes through the same identifier space.
+    std::optional<tether::lexer::Interner> owned_interner_{};
+    tether::lexer::Interner& interner_;
     tether::lexer::Lexer lexer_;
     Token current_{};
     Token peeked_{};

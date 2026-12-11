@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "tether/codegen/codegen.hpp"
 #include "tether/core/diag.hpp"
@@ -41,7 +42,9 @@ enum class ExitCode : std::uint8_t {
 };
 
 struct Options {
-    std::string input_path;
+    // The program's compilation units in input order; file ids are the
+    // positions of this vector (TTH-002 sections 2.3 and 3.3).
+    std::vector<std::string> input_paths;
     std::string output_path;
     std::string obligations_dir;
     std::string verdicts_path;

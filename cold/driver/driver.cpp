@@ -43,6 +43,9 @@ constexpr std::size_t k_obligations_prefix_len = 14U;
 // Length of the "--obligation-verdicts=" option prefix; matches the spelling.
 constexpr std::size_t k_verdicts_prefix_len = 22U;
 
+// Minimum program arena reservation; scales with the total source length.
+constexpr std::size_t k_min_program_arena_bytes = 1U << 24U;
+
 // CEP:WHAT: Bridges interned identifier ids to text through the parser-owned interner.
 // CEP:WHY: TIR construction and emission need stable symbol names; the interner is the single text authority.
 // CEP:STATUS: complete
@@ -63,36 +66,47 @@ auto interner_text_resolver(void* context, std::uint32_t id, std::string_view* t
     return true;
 }
 
-// CEP:WHAT: Prints the sorted diagnostic record set with the input path prefix.
-// CEP:WHY: Diagnostics must reach stderr exactly once, deterministically ordered, with source attribution (TTH-002 section 15.3).
+// CEP:WHAT: Prints the sorted diagnostic record set prefixed by the owning file's path.
+// CEP:WHY: Diagnostics must reach stderr exactly once, deterministically ordered, with per-file source attribution (TTH-002 sections 3.3 and 15.3).
 // CEP:STATUS: complete
 // CEP:FAILURE: none beyond stream failure, which the exit code path ignores by design.
-// CEP:ASSUMES: the sink retained the records (bounded by kMaxStoredDiagnostics).
+// CEP:ASSUMES: the sink retained the records (bounded by kMaxStoredDiagnostics); diagnostic file ids index the paths table, with <source> as the fallback for in-memory runs.
 // CEP:COST: O(diagnostics).
 // CEP:EVIDENCE: conformance diagnostic cases.
-auto print_diagnostics(const core::CountingSink& sink, std::string_view input_name) noexcept -> void {
+auto print_diagnostics(const core::CountingSink& sink, const std::vector<std::string>& paths) noexcept -> void {
     for (const core::Diagnostic& diagnostic : sink.diagnostics()) {
+        const std::uint32_t file = diagnostic.range.begin.file;
+        const char* name = file < paths.size() && !paths[file].empty() ? paths[file].c_str() : "<source>";
         const std::string formatted = core::format_diagnostic(diagnostic);
         std::fprintf(stderr, "%s:%llu:%llu: %s\n",
-                     input_name.empty() ? "<source>" : input_name.data(),
+                     name,
                      static_cast<unsigned long long>(diagnostic.range.begin.line),
                      static_cast<unsigned long long>(diagnostic.range.begin.column),
                      formatted.c_str());
     }
 }
 
-// CEP:WHAT: Runs the full pipeline over in-memory source with one shared arena and one diagnostic sink.
-// CEP:WHY: Every entry point (file run, in-memory run, tests) shares exactly one deterministic stage order.
+// One loaded compilation unit: its input path (for diagnostics and the
+// obligations default) and its bytes.
+struct SourceBuffer {
+    std::string path;
+    std::string text;
+};
+
+// CEP:WHAT: Runs the full pipeline over the program's compilation units with one shared arena, one shared interner, and one diagnostic sink.
+// CEP:WHY: Every entry point (file run, in-memory run, tests) shares exactly one deterministic stage order; multi-file programs parse with file ids and resolve cross-file through one interner space (TTH-002 sections 2.3 and 3.3).
 // CEP:STATUS: complete
 // CEP:FAILURE: returns the mapped exit code; stops after the requested stage with a stage summary on stdout.
 // CEP:ASSUMES: source bytes are valid UTF-8 within limits; the caller owns the sink lifetime.
-// CEP:COST: sum of stage costs; one arena sized from the source length.
-// CEP:EVIDENCE: conformance suite end to end.
+// CEP:COST: sum of stage costs; one arena sized from the total source length.
+// CEP:EVIDENCE: conformance suite end to end including the multi-file rows.
 // CEP:ID: DRIVER-100
-auto run_pipeline(std::string_view source, const Options& options,
-                  core::DiagSink& diagnostics) noexcept -> ExitCode {
-    const std::size_t arena_bytes =
-        source.size() * 96U > (1U << 24U) ? source.size() * 96U : (1U << 24U);
+auto run_program_pipeline(const std::vector<SourceBuffer>& sources, const Options& options,
+                          core::DiagSink& diagnostics) noexcept -> ExitCode {
+    std::size_t arena_bytes = k_min_program_arena_bytes;
+    for (const SourceBuffer& source : sources) {
+        arena_bytes += source.text.size() * 96U;
+    }
     const std::unique_ptr<std::byte[]> storage(new (std::nothrow) std::byte[arena_bytes]);
     if (storage == nullptr) {
         return ExitCode::capacity;
@@ -100,8 +114,23 @@ auto run_pipeline(std::string_view source, const Options& options,
     core::BumpArena arena{};
     arena.reserve(std::span<std::byte>(storage.get(), arena_bytes));
 
-    parser::Parser parser(source, arena, diagnostics);
-    ast::Module* module = parser.parse_unit();
+    lexer::Interner interner{};
+    if (!interner.reserve(arena, core::k_max_interner_entries)) {
+        return ExitCode::capacity;
+    }
+    std::vector<parser::Parser> parsers{};
+    parsers.reserve(sources.size());
+    std::vector<ast::Module*> modules{};
+    modules.reserve(sources.size());
+    for (std::size_t index = 0; index < sources.size(); index += 1U) {
+        parsers.emplace_back(sources[index].text, arena, diagnostics,
+                             static_cast<std::uint32_t>(index), &interner);
+        ast::Module* module = parsers.back().parse_unit();
+        if (module == nullptr) {
+            return ExitCode::internal;
+        }
+        modules.push_back(module);
+    }
     if (diagnostics.error_count() != 0U) {
         return ExitCode::diagnostics;
     }
@@ -111,7 +140,7 @@ auto run_pipeline(std::string_view source, const Options& options,
     }
 
     sema::TypeChecker checker(arena, diagnostics);
-    const bool checked = checker.check(*module);
+    const bool checked = checker.check(std::span<ast::Module* const>{modules.data(), modules.size()});
     if (!checked || diagnostics.error_count() != 0U) {
         return ExitCode::diagnostics;
     }
@@ -136,13 +165,13 @@ auto run_pipeline(std::string_view source, const Options& options,
     if (options.profile != verify::Profile::standard
         || options.emit_mode == codegen::EmitMode::obligations) {
         verify::Engine engine(arena, diagnostics);
-        engine.set_name_text_resolver(&parser.interner(), interner_text_resolver);
+        engine.set_name_text_resolver(&interner, interner_text_resolver);
         const verify::VerificationManifest manifest = engine.generate(checker.result());
         if (diagnostics.error_count() != 0U) {
             return ExitCode::diagnostics;
         }
         const std::string obligations_dir = options.obligations_dir.empty()
-            ? options.input_path + ".obligations" : options.obligations_dir;
+            ? sources.front().path + ".obligations" : options.obligations_dir;
         if (!verify::Engine::write_manifest(manifest, obligations_dir)) {
             return ExitCode::io_error;
         }
@@ -166,7 +195,7 @@ auto run_pipeline(std::string_view source, const Options& options,
     }
 
     ir::TirBuilder tir_builder(arena, diagnostics);
-    tir_builder.set_name_text_resolver(&parser.interner(), interner_text_resolver);
+    tir_builder.set_name_text_resolver(&interner, interner_text_resolver);
     const bool lowered = tir_builder.build(checker.result());
     if (!lowered || diagnostics.error_count() != 0U) {
         return ExitCode::diagnostics;
@@ -177,7 +206,7 @@ auto run_pipeline(std::string_view source, const Options& options,
     }
 
     codegen::LlvmEmitter emitter(diagnostics, options.optimization);
-    emitter.set_name_text_resolver(&parser.interner(), interner_text_resolver);
+    emitter.set_name_text_resolver(&interner, interner_text_resolver);
     std::unique_ptr<llvm::Module> llvm_module =
         emitter.emit_module(tir_builder.result(), "tether_module", options.verify_ir);
     if (llvm_module == nullptr || diagnostics.error_count() != 0U) {
@@ -211,8 +240,8 @@ auto run_pipeline(std::string_view source, const Options& options,
 
 }  // namespace
 
-// CEP:WHAT: Parses command-line options into the pipeline configuration.
-// CEP:WHY: One deterministic option grammar keeps CLI behavior testable (TTH-013 build configuration explicitness).
+// CEP:WHAT: Parses command-line options into the pipeline configuration; every non-option argument becomes one input file of the program.
+// CEP:WHY: One deterministic option grammar keeps CLI behavior testable (TTH-013 build configuration explicitness); multi-file programs are plain input lists (TTH-002 section 2.3).
 // CEP:STATUS: complete
 // CEP:FAILURE: returns usage for unknown options, missing arguments, or unsupported emit modes.
 // CEP:ASSUMES: argument count and values come from the process command line.
@@ -318,12 +347,12 @@ auto run_pipeline(std::string_view source, const Options& options,
         if (!argument.empty() && argument[0U] == '-') {
             return std::unexpected(ExitCode::usage);
         }
-        if (!options.input_path.empty()) {
+        if (options.input_paths.size() >= core::k_max_input_files) {
             return std::unexpected(ExitCode::usage);
         }
-        options.input_path = std::string(argument);
+        options.input_paths.emplace_back(argument);
     }
-    if (options.input_path.empty()) {
+    if (options.input_paths.empty()) {
         return std::unexpected(ExitCode::usage);
     }
     if (options.output_path.empty()) {
@@ -332,73 +361,81 @@ auto run_pipeline(std::string_view source, const Options& options,
     return options;
 }
 
-// CEP:WHAT: Runs the pipeline over the input file.
-// CEP:WHY: The CLI entry needs file I/O with explicit io_error mapping.
+// CEP:ID: DRIVER-105
+// CEP:WHAT: Loads every input file into memory in input order; file ids are the resulting positions.
+// CEP:WHY: Multi-file programs load once, up front, so the pipeline sees a complete program and every diagnostic carries the right file identity.
 // CEP:STATUS: complete
-// CEP:FAILURE: returns io_error for unreadable input; diagnostics map through run_source.
-// CEP:ASSUMES: the input path names a regular file.
-// CEP:COST: O(file size) plus pipeline cost.
+// CEP:FAILURE: returns unexpected(io_error) for unreadable input and unexpected(capacity) for files beyond k_max_source_bytes.
+// CEP:ASSUMES: input paths name regular files within k_max_input_files.
+// CEP:COST: O(total file size).
+// CEP:EVIDENCE: conformance file cases including the multi-file rows.
+[[nodiscard]] auto load_sources(const Options& options) noexcept
+    -> std::expected<std::vector<SourceBuffer>, ExitCode> {
+    std::vector<SourceBuffer> sources{};
+    sources.reserve(options.input_paths.size());
+    for (const std::string& path : options.input_paths) {
+        std::FILE* input = std::fopen(path.c_str(), "rb");
+        if (input == nullptr) {
+            return std::unexpected(ExitCode::io_error);
+        }
+        if (std::fseek(input, 0, SEEK_END) != 0) {
+            std::fclose(input);
+            return std::unexpected(ExitCode::io_error);
+        }
+        const long size = std::ftell(input);
+        if (size < 0 || static_cast<std::size_t>(size) > core::k_max_source_bytes) {
+            std::fclose(input);
+            return size < 0 ? std::unexpected(ExitCode::io_error) : std::unexpected(ExitCode::capacity);
+        }
+        std::rewind(input);
+        SourceBuffer buffer{};
+        buffer.path = path;
+        buffer.text.resize(static_cast<std::size_t>(size), '\0');
+        const std::size_t read = size != 0 ? std::fread(buffer.text.data(), 1U, buffer.text.size(), input) : 0U;
+        std::fclose(input);
+        if (read != buffer.text.size()) {
+            return std::unexpected(ExitCode::io_error);
+        }
+        sources.push_back(std::move(buffer));
+    }
+    return sources;
+}
+
+// CEP:WHAT: Runs the pipeline over the input files and prints sorted diagnostics with their file paths.
+// CEP:WHY: The CLI entry needs file I/O with explicit io_error mapping and per-file diagnostic attribution.
+// CEP:STATUS: complete
+// CEP:FAILURE: returns io_error or capacity for load failures; diagnostics map through run_program_pipeline.
+// CEP:ASSUMES: the input paths name regular files.
+// CEP:COST: O(total file size) plus pipeline cost.
 // CEP:EVIDENCE: conformance file cases.
 // CEP:ID: DRIVER-102
 [[nodiscard]] auto Invocation::run(const Options& options) noexcept -> ExitCode {
-    std::FILE* input = std::fopen(options.input_path.c_str(), "rb");
-    if (input == nullptr) {
-        return ExitCode::io_error;
-    }
-    if (std::fseek(input, 0, SEEK_END) != 0) {
-        std::fclose(input);
-        return ExitCode::io_error;
-    }
-    const long size = std::ftell(input);
-    if (size < 0 || static_cast<std::size_t>(size) > core::k_max_source_bytes) {
-        std::fclose(input);
-        return size < 0 ? ExitCode::io_error : ExitCode::capacity;
-    }
-    std::rewind(input);
-    std::string source(static_cast<std::size_t>(size), '\0');
-    const std::size_t read = size != 0 ? std::fread(source.data(), 1U, source.size(), input) : 0U;
-    std::fclose(input);
-    if (read != source.size()) {
-        return ExitCode::io_error;
+    const std::expected<std::vector<SourceBuffer>, ExitCode> loaded = load_sources(options);
+    if (!loaded.has_value()) {
+        return loaded.error();
     }
     core::CountingSink sink{};
-    const ExitCode code = run_source(source, options, sink);
+    const ExitCode code = run_program_pipeline(loaded.value(), options, sink);
     if (code == ExitCode::diagnostics) {
-        print_diagnostics(sink, options.input_path);
+        print_diagnostics(sink, options.input_paths);
     }
     return code;
 }
 
-// CEP:WHAT: Reads the input file and runs the pipeline with the caller-supplied diagnostic sink.
+// CEP:WHAT: Reads the input files and runs the program pipeline with the caller-supplied diagnostic sink.
 // CEP:WHY: programmatic callers own diagnostic routing; only the CLI entry prints to stderr.
 // CEP:STATUS: complete
-// CEP:FAILURE: io_error on unreadable input; capacity when the file exceeds k_max_source_bytes.
-// CEP:ASSUMES: the input path names a regular file; the caller's sink outlives the call.
-// CEP:COST: O(file size) plus pipeline cost.
+// CEP:FAILURE: io_error on unreadable input; capacity when a file exceeds k_max_source_bytes.
+// CEP:ASSUMES: the input paths name regular files; the caller's sink outlives the call.
+// CEP:COST: O(total file size) plus pipeline cost.
 // CEP:EVIDENCE: the conformance file cases pin the shared pipeline and exit codes.
 // CEP:ID: DRIVER-103
 [[nodiscard]] auto Invocation::run(const Options& options, core::DiagSink& diagnostics) noexcept -> ExitCode {
-    std::FILE* input = std::fopen(options.input_path.c_str(), "rb");
-    if (input == nullptr) {
-        return ExitCode::io_error;
+    const std::expected<std::vector<SourceBuffer>, ExitCode> loaded = load_sources(options);
+    if (!loaded.has_value()) {
+        return loaded.error();
     }
-    if (std::fseek(input, 0, SEEK_END) != 0) {
-        std::fclose(input);
-        return ExitCode::io_error;
-    }
-    const long size = std::ftell(input);
-    if (size < 0 || static_cast<std::size_t>(size) > core::k_max_source_bytes) {
-        std::fclose(input);
-        return size < 0 ? ExitCode::io_error : ExitCode::capacity;
-    }
-    std::rewind(input);
-    std::string source(static_cast<std::size_t>(size), '\0');
-    const std::size_t read = size != 0 ? std::fread(source.data(), 1U, source.size(), input) : 0U;
-    std::fclose(input);
-    if (read != source.size()) {
-        return ExitCode::io_error;
-    }
-    return run_pipeline(source, options, diagnostics);
+    return run_program_pipeline(loaded.value(), options, diagnostics);
 }
 
 // CEP:WHAT: Runs the pipeline over in-memory source with diagnostics routed to the given sink.
@@ -410,9 +447,14 @@ auto run_pipeline(std::string_view source, const Options& options,
 // CEP:EVIDENCE: conformance in-memory cases.
 [[nodiscard]] auto Invocation::run_source(std::string_view source, const Options& options,
                                           core::DiagSink& diagnostics) noexcept -> ExitCode {
-    return run_pipeline(source, options, diagnostics);
+    SourceBuffer buffer{};
+    buffer.path = options.input_paths.empty() ? std::string{} : options.input_paths.front();
+    buffer.text = std::string(source);
+    const std::vector<SourceBuffer> sources{std::move(buffer)};
+    return run_program_pipeline(sources, options, diagnostics);
 }
 
+// CEP:ID: DRIVER-106
 // CEP:WHAT: In-memory entry that owns a sink and prints diagnostics like the file path does.
 // CEP:WHY: gives the CLI-shaped diagnostic printing to sources that never touch the filesystem.
 // CEP:STATUS: complete
@@ -422,9 +464,13 @@ auto run_pipeline(std::string_view source, const Options& options,
 // CEP:EVIDENCE: the conformance in-memory cases pin the shared pipeline and exit codes.
 [[nodiscard]] auto Invocation::run_source(std::string_view source, const Options& options) noexcept -> ExitCode {
     core::CountingSink sink{};
-    const ExitCode code = run_pipeline(source, options, sink);
+    SourceBuffer buffer{};
+    buffer.path = options.input_paths.empty() ? std::string{} : options.input_paths.front();
+    buffer.text = std::string(source);
+    const std::vector<SourceBuffer> sources{std::move(buffer)};
+    const ExitCode code = run_program_pipeline(sources, options, sink);
     if (code == ExitCode::diagnostics) {
-        print_diagnostics(sink, options.input_path);
+        print_diagnostics(sink, options.input_paths);
     }
     return code;
 }

@@ -28,7 +28,7 @@ auto main(int argc, char** argv) -> int {
         tether::driver::Invocation::parse(arguments);
     if (!parsed.has_value()) {
         if (parsed.error() == tether::driver::ExitCode::usage) {
-            std::fprintf(stderr, "usage: tetherc <input.tth> [-o <output>] [--emit=ir|obj] "
+            std::fprintf(stderr, "usage: tetherc <input.tth> [more inputs...] [-o <output>] [--emit=ir|obj] "
                                  "[-O0|-O1|-O2|-O3|-Os|-Oz] [--stop-after=<stage>] [--no-verify]\n");
             std::fprintf(stderr, "       [--profile=A|B|C] [--emit=obligations] [--obligations=<dir>] [--obligation-verdicts=<file>]\n");
         }

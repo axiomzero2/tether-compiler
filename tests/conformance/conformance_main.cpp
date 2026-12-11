@@ -66,6 +66,7 @@ constexpr std::string_view kAssignImmutableSource =
 constexpr const char* kGoldenOutputPath = "conformance_golden.ll";
 constexpr std::string_view kGoldenFixtureName = "hello.tth";
 
+constexpr std::uint32_t kInputFileCountTwo = 2U;
 constexpr std::string_view kGoldenDefineAdd = "define i32 @add(i32 %0, i32 %1)";
 constexpr std::string_view kGoldenUaddIntrinsic = "llvm.uadd.with.overflow.i32";
 constexpr std::string_view kGoldenPanicCall = "call void @tether_panic";
@@ -443,6 +444,85 @@ auto check_violated_contract_generates_obligation() -> void {
     drop_temp_tree(obligations_dir);
 }
 
+// CEP:ID: TEST-410
+// CEP:WHAT: proves multi-file compilation end to end through the real driver: two input files form one program, the pub-plus-import call resolves, and the merged IR carries both files' symbols.
+// CEP:WHY: multi-file is the 0.1 compilation mode for any program that spans sources (TTH-002 sections 2.3 and 13.2); the driver rows pin the CLI contract the unit tests cannot reach.
+// CEP:STATUS: complete
+// CEP:FAILURE: a nonzero exit, a missing symbol from either file, or a wrong exit code aborts through the assert contract.
+// CEP:ASSUMES: the lib file is listed before the main file; the merged output is one textual IR module.
+// CEP:COST: two file writes plus one full pipeline run plus one output read.
+// CEP:EVIDENCE: define i32 @add and define i32 @run in the emitted IR under a fresh /tmp root.
+auto check_multifile_program_compiles() -> void {
+    const std::string root = unique_temp_dir("multifile");
+    write_text_file(root + "/lib.tth",
+                    "module lib;\n"
+                    "pub fn add(a: u32, b: u32) -> u32 effects { } { return a + b; }\n");
+    write_text_file(root + "/main.tth",
+                    "module main;\n"
+                    "import lib;\n"
+                    "fn run() -> u32 effects { } { return add(1_u32, 2_u32); }\n");
+    const std::string output_path = root + "/out.ll";
+    Options options{};
+    options.input_paths = {root + "/lib.tth", root + "/main.tth"};
+    options.output_path = output_path;
+    const ExitCode code = Invocation::run(options);
+    assert(code == ExitCode::success);
+    const std::string text = read_text_file(output_path);
+    assert(text.find("define i32 @add") != std::string::npos);
+    assert(text.find("define i32 @run") != std::string::npos);
+    drop_temp_tree(root);
+}
+
+// CEP:ID: TEST-411
+// CEP:WHAT: proves the cross-file visibility gate through the real driver: a call into an imported module without the import line reports name_not_imported and exits with the diagnostics code.
+// CEP:WHY: imports are the only cross-module visibility channel (TTH-002 section 2.3); the driver must turn the sema gate into the documented exit code.
+// CEP:STATUS: complete
+// CEP:FAILURE: the missing-import program compiling cleanly aborts through the assert contract.
+// CEP:ASSUMES: the caller-supplied sink receives every diagnostic of the program.
+// CEP:COST: two file writes plus one pipeline run that stops at typecheck.
+// CEP:EVIDENCE: the name_not_imported record of the sink.
+auto check_multifile_missing_import_rejected() -> void {
+    const std::string root = unique_temp_dir("multifile_reject");
+    write_text_file(root + "/lib.tth",
+                    "module lib;\n"
+                    "pub fn add(a: u32, b: u32) -> u32 effects { } { return a + b; }\n");
+    write_text_file(root + "/main.tth",
+                    "module main;\n"
+                    "fn run() -> u32 effects { } { return add(1_u32, 2_u32); }\n");
+    Options options{};
+    options.input_paths = {root + "/lib.tth", root + "/main.tth"};
+    options.output_path = root + "/out.ll";
+    tether::core::CountingSink sink;
+    const ExitCode code = Invocation::run(options, sink);
+    assert(code == ExitCode::diagnostics);
+    bool gate_seen = false;
+    for (const auto& diagnostic : sink.diagnostics()) {
+        if (diagnostic.id == tether::core::DiagId::name_not_imported) {
+            gate_seen = true;
+        }
+    }
+    assert(gate_seen);
+    drop_temp_tree(root);
+}
+
+// CEP:ID: TEST-412
+// CEP:WHAT: proves the option grammar accepts every non-option argument as one input file of the program.
+// CEP:WHY: multi-file programs are plain input lists; the parse contract must keep input order and file count (TTH-002 section 2.3).
+// CEP:STATUS: complete
+// CEP:FAILURE: a lost or reordered input path aborts through the assert contract.
+// CEP:ASSUMES: arguments arrive as null-terminated CLI strings.
+// CEP:COST: one option parse.
+// CEP:EVIDENCE: the parsed input_paths of the two-file invocation.
+auto check_multifile_option_parse() -> void {
+    const char* arguments[] = {"first.tth", "second.tth", "-O2", "-o", "out.ll"};
+    const std::span<const char* const> span_arguments(arguments, 5U);
+    const std::expected<Options, ExitCode> parsed = Invocation::parse(span_arguments);
+    assert(parsed.has_value());
+    assert(parsed.value().input_paths.size() == kInputFileCountTwo);
+    assert(parsed.value().input_paths[0U] == "first.tth");
+    assert(parsed.value().input_paths[1U] == "second.tth");
+}
+
 const tether::test::CheckCase kCheckCases[] = {
     {"SYN-001_use_after_move", check_syn001_use_after_move},
     {"SYN-002_uninitialized_read", check_syn002_uninitialized_read},
@@ -454,6 +534,9 @@ const tether::test::CheckCase kCheckCases[] = {
     {"profile_C_all_proven_passes", check_profile_c_all_proven_passes},
     {"profile_C_unproven_obligation_rejected", check_profile_c_unproven_obligation_rejected},
     {"case_violated_contract_generates_obligation", check_violated_contract_generates_obligation},
+    {"multifile_program_compiles", check_multifile_program_compiles},
+    {"multifile_missing_import_rejected", check_multifile_missing_import_rejected},
+    {"multifile_option_parse", check_multifile_option_parse},
 };
 
 }
@@ -464,7 +547,7 @@ const tether::test::CheckCase kCheckCases[] = {
 // CEP:FAILURE: a failed assertion inside a case aborts the program before the summary line prints.
 // CEP:ASSUMES: kCheckCases lists every case function of this program exactly once.
 // CEP:COST: one printf per case.
-// CEP:EVIDENCE: the "passed 10 conformance cases" summary line of this binary.
+// CEP:EVIDENCE: the "passed 13 conformance cases" summary line of this binary.
 // CEP:ID: TEST-408
 auto main() -> int {
     for (const tether::test::CheckCase& entry : kCheckCases) {

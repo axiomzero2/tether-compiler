@@ -21,6 +21,38 @@ There is no type inference, no implicit conversion, no implicit allocation,
 and no implicit borrow. Every capability the language grants is written
 down at the use site (TTH-001, TTH-017).
 
+## Multi-file programs
+
+Every non-option argument to `tetherc` is one input file; the files
+together form one program, and the merged output is a single artifact
+(`TTH-002` sections 2.3 and 13.2):
+
+```sh
+build/tetherc lib.tth main.tth --emit=ir -o program.ll
+```
+
+The compilation-unit rules are the design ones, enforced by name:
+
+- Each file may declare one module header, `module a::b;`, before any
+  import or item. Module paths are unique per program.
+- Each file may declare imports, `import a::b;`, before any item. Every
+  import must name another file's module path; duplicate and self imports
+  are named rejections.
+- Cross-file references require the target to be `pub` (or `pub(crate)`)
+  **and** its file's module path to be imported by the referencing file.
+  Missing imports report `name_not_imported`; private targets report
+  `name_visibility`.
+- Files check in import-dependency order (deterministic, ties by input
+  order); import cycles report `name_cycle`.
+- Top-level names are unique across the program (the flat 0.1 name space;
+  the exact cross-module reference syntax is open as `TTH-002-OQ-001`, so
+  references are plain identifiers gated by imports).
+- Globals carry no visibility form in 0.1 and stay file-local.
+
+Diagnostics carry file identity (`TTH-002` section 3.3) and print with the
+owning file's path. The obligations artifact of a multi-file run defaults
+to `<first-input>.obligations`.
+
 ## Build
 
 The toolchain is pinned: C++26 and LLVM 23.1.x only. No MLIR, no other

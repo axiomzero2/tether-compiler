@@ -29,11 +29,10 @@ const char* k_unsafe_probe = "\\bunsafe\\b";
 const char* k_number_probe = "\\b[0-9][0-9A-Za-z.]*";
 const char* k_macro_probe = "^\\s*#\\s*define\\s+([A-Za-z_][A-Za-z0-9_]*)";
 
-// Mechanism constants of the primitives: date-stamp widths, statement-join
-// bound, numeric-prefix and base values, regex group floors, heading and
-// documentation suffix lengths.
+// Mechanism constants of the primitives: date-stamp widths, numeric-prefix and
+// base values, regex group floors, heading and documentation suffix lengths.
 constexpr std::size_t k_date_stamp_len = 10U, k_date_buffer_len = 11U;
-constexpr std::size_t k_stmt_join_lines = 12U, k_min_grouped_match = 2U;
+constexpr std::size_t k_min_grouped_match = 2U;
 constexpr std::size_t k_num_prefix_len = 2U, k_md_suffix_len = 3U;
 constexpr std::size_t k_heading_prefix_len = 2U;
 constexpr long long k_base_decimal = 10, k_base_hex = 16, k_base_binary = 2;
@@ -404,12 +403,41 @@ std::string today_stamp() {
                                     : std::string("0000-00-00");
 }
 
-// CEP:WHAT: Builds the joined statement text containing one code line: backward to the statement opener (a line ending with an opening brace is included, a semicolon or closing brace ends the walk) and forward to the statement end, bounded to twelve lines in each direction.
-// CEP:WHY: Chapter 50.3 applies the numeric-literal exemption to the enclosing statement, so an enumerator of a multi-line enum or a literal of a multi-line sanctioned declaration inherits that declaration's exempt context.
+// CEP:WHAT: Reports whether a context token occurs in joined statement text as a whole identifier.
+// CEP:WHY: Chapter 50.3 exempts the sanctioned declaration forms by keyword; a raw substring match exempts a statement merely carrying an identifier such as lex_reserved_construct, which is not a sanctioned declaration.
 // CEP:STATUS: complete
-// CEP:FAILURE: none; a boundary-free run degrades to the twelve-line window.
+// CEP:FAILURE: none; a non-token occurrence never exempts.
+// CEP:ASSUMES: identifier characters are letters, digits, and underscores; the joined text is the comment-stripped code view.
+// CEP:COST: O(joined bytes) per context.
+// CEP:EVIDENCE: magic-number scenarios; CEP:ID: LINT-112
+bool contains_context_token(const std::string& text, const std::string& token) {
+    if (token.empty()) {
+        return false;
+    }
+    const auto identifier_char = [](char c) noexcept {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9') || c == '_';
+    };
+    std::size_t at = 0U;
+    while ((at = text.find(token, at)) != std::string::npos) {
+        const bool left_bounded = at == 0U || !identifier_char(text[at - 1U]);
+        const std::size_t after = at + token.size();
+        const bool right_bounded = after == text.size()
+            || !identifier_char(text[after]);
+        if (left_bounded && right_bounded) {
+            return true;
+        }
+        at += 1U;
+    }
+    return false;
+}
+
+// CEP:WHAT: Builds the joined statement text containing one code line: backward to the statement opener (a line ending with an opening brace is included, a semicolon or closing brace ends the walk) and forward to the statement end, across the whole enclosing declaration.
+// CEP:WHY: Chapter 50.3 applies the numeric-literal exemption to the enclosing statement, so an enumerator of an arbitrarily long enum or a literal of an arbitrarily long sanctioned declaration inherits that declaration's exempt context.
+// CEP:STATUS: complete
+// CEP:FAILURE: none; a boundary-free run joins to the file bounds.
 // CEP:ASSUMES: a line whose code ends with an opening brace opens the statement; a line ending with a semicolon or closing brace closes one; comment and string views are already stripped from the code view.
-// CEP:COST: O(24 lines) per query.
+// CEP:COST: O(enclosing statement span) per query.
 // CEP:EVIDENCE: magic-number scenarios; CEP:ID: LINT-111
 bool statement_exempt(const std::vector<LineRecord>& lines, std::size_t at,
                       const std::vector<std::string>& contexts) {
@@ -428,8 +456,7 @@ bool statement_exempt(const std::vector<LineRecord>& lines, std::size_t at,
         return opener ? false : (last == ';' || last == '}');
     };
     std::size_t begin = at;
-    for (std::size_t walked = 1U; begin > 0U && walked < k_stmt_join_lines;
-         walked += 1U) {
+    while (begin > 0U) {
         const std::size_t previous = begin - 1U;
         if (ends_boundary(lines[previous].code, true)) {
             begin = previous;
@@ -443,9 +470,7 @@ bool statement_exempt(const std::vector<LineRecord>& lines, std::size_t at,
     }
     std::size_t finish = at;
     if (!ends_boundary(lines[at].code, false)) {
-        for (std::size_t walked = 1U;
-             finish + 1U < lines.size() && walked < k_stmt_join_lines;
-             walked += 1U) {
+        while (finish + 1U < lines.size()) {
             finish += 1U;
             if (ends_boundary(lines[finish].code, false)) {
                 break;
@@ -458,7 +483,7 @@ bool statement_exempt(const std::vector<LineRecord>& lines, std::size_t at,
         joined += lines[index].code;
     }
     for (const std::string& context : contexts) {
-        if (joined.find(context) != std::string::npos) {
+        if (contains_context_token(joined, context)) {
             return true;
         }
     }

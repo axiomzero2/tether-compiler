@@ -387,6 +387,24 @@
       "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nconstexpr int k_previous = 8;\nint width = 42;\nint main() { return width; }\n"
     },
     {
+      "name": "magic_number_long_enum_member",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_findings": 0,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nenum class Wide : int {\n    e01 = 1001,\n    e02 = 1002,\n    e03 = 1003,\n    e04 = 1004,\n    e05 = 1005,\n    e06 = 1006,\n    e07 = 1007,\n    e08 = 1008,\n    e09 = 1009,\n    e10 = 1010,\n    e11 = 1011,\n    e12 = 1012,\n    e13 = 1013,\n    e14 = 1014,\n    e15 = 1015,\n};\nint main() { return 0; }\n"
+    },
+    {
+      "name": "magic_number_construct_identifier",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_findings": 1,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nconstexpr int k_reserved = 8;\nint reserved_construct_width = 42;\nint main() { return reserved_construct_width; }\n"
+    },
+    {
+      "name": "magic_number_long_unsanctioned_arguments",
+      "rule": "CEP-LINT-MAGIC-NUMBER",
+      "expect_findings": 13,
+      "source": "// CEP:FILE: scenario.cpp\n// CEP:WHAT: Self-test scenario source.\n// CEP:WHY: Pins one rule's detection semantics.\n// CEP:CLASS: CC\n// CEP:STATUS: complete\n// CEP:FAILURE: none.\n// CEP:ASSUMES: none.\n// CEP:COST: none.\n// CEP:EVIDENCE: the self-test gate.\n\nint area(int w, int h) { return w * h; }\nint main() {\n    int total = area(\n        10,\n        20,\n        30,\n        40,\n        50,\n        60,\n        70,\n        80,\n        90,\n        11,\n        12,\n        13,\n        9999);\n    return total;\n}\n"
+    },
+    {
       "name": "naming_type_using_namespace",
       "rule": "CEP-LINT-NAMING-TYPE",
       "expect_findings": 0,

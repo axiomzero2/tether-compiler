@@ -8364,6 +8364,7 @@ status: active
 
 Waivers must not:
 
+- be self-authorized: tooling, automation, and delegated agents must never author a waiver, and a waiver exists only where the repository owner explicitly approved it as a recorded review decision,
 - be verbal,
 - be permanent,
 - cover security vulnerabilities without security review,
@@ -12105,7 +12106,7 @@ Numeric literals other than the allow-list (default: 0 and 1) are violations unl
 
 Parameters: `allowed_values`, `exempt_contexts`.
 
-Limits: the exemption context is the joined statement text of the enclosing statement: the walk reaches backward to the statement opener (a line ending with an opening brace is included; a semicolon or closing brace closes the walk) and forward to the statement end, bounded to twelve lines in each direction; literals split from their declaration across more than twelve lines rely on review. Value comparison is numeric, so `0x0` equals `0`.
+Limits: the exemption context is the joined statement text of the enclosing statement: the walk reaches backward to the statement opener (a line ending with an opening brace is included; a semicolon or closing brace closes the walk) and forward to the statement end; the enclosing statement is the complete declaration, so an enumerator of an arbitrarily long enum or a literal of an arbitrarily long sanctioned declaration inherits that declaration's exempt context. A context exempts only as a whole identifier token of the joined statement, so an identifier such as `reserved_construct` never sanctions anything. Value comparison is numeric, so `0x0` equals `0`.
 
 ### Rule CEP-LINT-MACRO-PREFIX
 

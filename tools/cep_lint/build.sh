@@ -15,5 +15,6 @@ mkdir -p build
 g++ -std=c++26 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow \
     -Wold-style-cast -Woverloaded-virtual -Wformat=2 -Werror -fno-rtti \
     -I src src/main.cpp src/config.cpp src/json.cpp src/checks.cpp src/scan.cpp \
+    src/waivers.cpp \
     -o build/cep_lint
 echo "built build/cep_lint"

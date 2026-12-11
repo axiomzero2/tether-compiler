@@ -35,6 +35,7 @@ constexpr std::uint32_t kMetersPayload = 3U, kBlueArmValue = 3U;
 constexpr std::uint32_t kArrayDeclaredLength = 3U, kArrayThirdElement = 3U;
 constexpr std::uint32_t kSourceReturnValue = 7U, kSpeakReturnValue = 7U, kPickArgument = 7U;
 constexpr std::uint32_t kCounterInitValue = 8U, kPairFieldValue = 9U;
+constexpr std::uint32_t kLimitValue = 16U;
 
 // --- Cases.
 
@@ -564,7 +565,7 @@ void case_const_decl_check() {
     const std::uint32_t bogus = user_id("Bogus");
 
     Fixture accepting;
-    ast::Node* constant = d_const(accepting.arena, limit, u32_type(accepting.arena), e_u32(accepting.arena, 16U));
+    ast::Node* constant = d_const(accepting.arena, limit, u32_type(accepting.arena), e_u32(accepting.arena, kLimitValue));
     expect_accept(accepting, *make_module(accepting.arena, {constant}));
 
     Fixture unknown;

@@ -26,6 +26,7 @@ inline constexpr std::uint32_t kDeclTagStruct = 0x0U << 30U;
 inline constexpr std::uint32_t kDeclTagEnum = 0x1U << 30U;
 inline constexpr std::uint32_t kDeclTagUnion = 0x2U << 30U;
 inline constexpr std::uint32_t kDeclTagTrait = 0x3U << 30U;
+inline constexpr std::uint32_t kDeclTagMask = 0x3U << 30U;
 inline constexpr std::uint32_t kDeclIndexMask = (1U << 30U) - 1U;
 
 // Canonical types carry the fn effects mask in const_value (types.hpp has no

@@ -201,7 +201,7 @@ auto type_by_name(TypeCheckState& state, std::uint32_t name_id) noexcept -> Type
 // CEP:COST: O(1) indexed access.
 // CEP:EVIDENCE: match exhaustiveness tests.
 auto enum_by_decl_index(TypeCheckState& state, std::uint32_t decl_index) noexcept -> EnumInfo* {
-    if ((decl_index & 0xC0000000U) != kDeclTagEnum) {
+    if ((decl_index & kDeclTagMask) != kDeclTagEnum) {
         return nullptr;
     }
     const std::uint32_t index = decl_index & kDeclIndexMask;

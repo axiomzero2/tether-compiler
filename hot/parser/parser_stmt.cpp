@@ -25,7 +25,9 @@ namespace {
 // Contextual statement keywords that are not lexer keywords (TTH-002 13.10).
 constexpr std::uint32_t k_context_assert = 0x1U;
 constexpr std::uint32_t k_context_assume = 0x2U;
-constexpr std::uint32_t k_context_scope = 0x3U;
+// The scope spelling is reserved with its set kept complete; only assert and
+// assume are contextual statements in 0.1.
+[[maybe_unused]] constexpr std::uint32_t k_context_scope = 0x3U;
 // Self-terminating expression kinds need no trailing semicolon in blocks.
 auto is_self_terminating(NodeKind kind) noexcept -> bool {
     return kind == NodeKind::expr_if || kind == NodeKind::expr_match

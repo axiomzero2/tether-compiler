@@ -25,7 +25,9 @@ namespace {
 
 // Parser-local contract-kind encodings (names.hpp names only requires/ensures);
 // duplicated beside the clause parser in parser_decls_fns.cpp.
-constexpr std::uint32_t k_contract_reads = 3U;
+// The shared encoding set stays byte-exact beside its consumer in
+// parser_decls_fns.cpp; the reads kind itself is consumed there only.
+[[maybe_unused]] constexpr std::uint32_t k_contract_reads = 3U;
 constexpr std::uint32_t k_contract_modifies = 4U;
 constexpr std::uint32_t k_contract_decreases = 5U;
 constexpr std::uint32_t k_contract_loop_invariant = 6U;

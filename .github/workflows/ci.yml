@@ -74,10 +74,12 @@ jobs:
           git checkout FETCH_HEAD
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Install build tools (ninja; the pinned C++26 dialect needs clang++)
+      - name: Install build tools (ninja; the pinned C++26 dialect needs clang++-23 from apt.llvm.org)
         run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm23.list
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ninja-build
+          sudo apt-get install -y --no-install-recommends ninja-build clang-23
       - name: Build cep_lint
         run: cmake -B build-lint -G Ninja -DCMAKE_CXX_COMPILER=clang++-23 && cmake --build build-lint --target cep_lint
       - name: Self-test gate (50.6 item 3)

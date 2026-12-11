@@ -36,7 +36,6 @@ using tether::parser::Parser;
 using tether::sema::TypeChecker;
 
 constexpr std::size_t kProgramArenaBytes = 1U << 23U;
-constexpr std::uint32_t kFileCountTwo = 2U;
 constexpr std::uint32_t kNoErrors = 0U;
 
 constexpr std::string_view kLibAdd =

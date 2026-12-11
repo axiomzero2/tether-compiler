@@ -31,7 +31,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
       - name: IR determinism gate
-        run: build/tetherc tests/golden/fixtures/hello.tth --emit=llvm-ir --output=/tmp/a.ll && build/tetherc tests/golden/fixtures/hello.tth --emit=llvm-ir --output=/tmp/b.ll && diff /tmp/a.ll /tmp/b.ll
+        run: build/tetherc tests/golden/fixtures/hello.tth --emit=ir -o /tmp/a.ll && build/tetherc tests/golden/fixtures/hello.tth --emit=ir -o /tmp/b.ll && diff /tmp/a.ll /tmp/b.ll
 
   sanitizers:
     runs-on: ubuntu-24.04

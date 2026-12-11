@@ -311,6 +311,14 @@ struct Module : Node {
     Node** items = nullptr;
     std::uint32_t item_count = 0;
     bool has_errors = false;
+    // TTH-002 sections 2.3 and 13.2: the optional module declaration (at most
+    // one, first) and the import declarations that precede every item. The
+    // module path is one joined interned id ("a::b"); imports are UseDecl
+    // nodes kept out of the item list so item walks never see them.
+    std::uint32_t module_path_id = 0;
+    core::SourceRange module_range{};
+    UseDecl** imports = nullptr;
+    std::uint32_t import_count = 0;
 };
 
 [[nodiscard]] auto is_decl(NodeKind kind) noexcept -> bool;

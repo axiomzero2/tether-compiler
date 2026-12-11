@@ -1,6 +1,6 @@
 // CEP:FILE: include/tether/core/source.hpp
 // CEP:WHAT: Source position and range types shared by every compiler stage.
-// CEP:WHY: Diagnostics and verification reports must name exact byte, line, and column locations deterministically.
+// CEP:WHY: Diagnostics and verification reports must name exact byte, line, and column locations deterministically; the file field carries TTH-002 section 3.3 file identity so multi-file programs attribute every diagnostic to its source.
 // CEP:CLASS: CC
 // CEP:STATUS: complete
 // CEP:FAILURE: none; pure value types with no failure paths.
@@ -18,6 +18,7 @@ struct Position {
     std::uint32_t line = 1;
     std::uint32_t column = 1;
     std::uint32_t offset = 0;
+    std::uint32_t file = 0;
 };
 
 struct SourceRange {

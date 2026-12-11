@@ -67,6 +67,8 @@ enum class DiagId : std::uint32_t {
     parse_missing_fn_body = 2014,
     parse_invalid_literal_suffix = 2015,
     parse_nested_limit = 2016,
+    parse_module_not_first = 2017,
+    parse_import_not_first = 2018,
 
     // Name resolution.
     name_undefined = 3001,
@@ -75,6 +77,10 @@ enum class DiagId : std::uint32_t {
     name_visibility = 3004,
     name_duplicate = 3005,
     name_cycle = 3006,
+    name_not_imported = 3007,
+    module_unknown_import = 3008,
+    module_duplicate_path = 3009,
+    module_duplicate_import = 3010,
 
     // Types (TTH-003).
     type_mismatch = 4001,

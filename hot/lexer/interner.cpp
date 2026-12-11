@@ -165,6 +165,7 @@ constexpr KeywordEntry kKeywords[] = {
     {"static", TokenKind::keyword_static, false}, {"type", TokenKind::keyword_type, false}, {"struct", TokenKind::keyword_struct, false},
     {"enum", TokenKind::keyword_enum, false}, {"union", TokenKind::keyword_union, false}, {"trait", TokenKind::keyword_trait, false},
     {"impl", TokenKind::keyword_impl, false}, {"mod", TokenKind::keyword_mod, false}, {"use", TokenKind::keyword_use, false},
+    {"module", TokenKind::keyword_module, false}, {"import", TokenKind::keyword_import, false},
     {"pub", TokenKind::keyword_pub, false}, {"if", TokenKind::keyword_if, false}, {"else", TokenKind::keyword_else, false},
     {"match", TokenKind::keyword_match, false}, {"while", TokenKind::keyword_while, false}, {"loop", TokenKind::keyword_loop, false},
     {"for", TokenKind::keyword_for, false}, {"in", TokenKind::keyword_in, false}, {"break", TokenKind::keyword_break, false},

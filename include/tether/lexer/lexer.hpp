@@ -52,7 +52,8 @@ private:
 class Lexer {
 public:
     Lexer(std::string_view source, tether::core::BumpArena& arena,
-          Interner& interner, tether::core::DiagSink& sink) noexcept;
+          Interner& interner, tether::core::DiagSink& sink,
+          std::uint32_t file_id = 0) noexcept;
 
     [[nodiscard]] auto next(tether::core::BumpArena& arena) noexcept -> tether::lexer::Token;
 
@@ -66,6 +67,7 @@ private:
         std::size_t offset = 0;
         std::uint32_t line = 1;
         std::uint32_t column = 1;
+        std::uint32_t file = 0;
     };
 
     auto advance() noexcept -> char;

@@ -205,5 +205,3 @@ auto main() -> int {
     std::printf("passed %zu parser cases\n", sizeof(kCheckCases) / sizeof(kCheckCases[0]));
     return 0;
 }
-
-// CEP:ID: TEST-118

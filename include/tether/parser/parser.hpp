@@ -80,6 +80,14 @@ public:
     Parser(std::string_view source, tether::core::BumpArena& arena,
            tether::core::DiagSink& sink) noexcept;
 
+    // Multi-file construction (TTH-002 section 3.3 file identity): file_id is
+    // stamped into every token position; a non-null external interner shares
+    // the program-wide identifier space because seeding interns equal text to
+    // the same id (see parser_decls.cpp vocabulary contract).
+    Parser(std::string_view source, tether::core::BumpArena& arena,
+           tether::core::DiagSink& sink, std::uint32_t file_id,
+           tether::lexer::Interner* external_interner) noexcept;
+
     [[nodiscard]] auto parse_unit() noexcept -> tether::ast::Module*;
 
     [[nodiscard]] auto error_count() const noexcept -> std::uint32_t;
@@ -195,6 +203,7 @@ private:
     auto skip_attribute_args(std::uint32_t& end_offset) noexcept -> bool;
     [[nodiscard]] auto parse_mod_decl(tether::ast::AttributeList attributes, std::uint32_t visibility) noexcept -> tether::ast::Node*;
     [[nodiscard]] auto parse_use_decl(tether::ast::AttributeList attributes, std::uint32_t visibility) noexcept -> tether::ast::Node*;
+    [[nodiscard]] auto parse_import_decl() noexcept -> tether::ast::Node*;
     [[nodiscard]] auto parse_type_alias(tether::ast::AttributeList attributes, std::uint32_t visibility) noexcept -> tether::ast::Node*;
     [[nodiscard]] auto parse_struct_decl(tether::ast::AttributeList attributes, std::uint32_t visibility) noexcept -> tether::ast::Node*;
     [[nodiscard]] auto parse_enum_decl(tether::ast::AttributeList attributes, std::uint32_t visibility) noexcept -> tether::ast::Node*;

@@ -141,6 +141,7 @@ foreach(UNIT_TEST IN ITEMS
         tests/unit/core/diag_test.cpp
         tests/unit/lexer/lexer_test.cpp
         tests/unit/parser/parser_test.cpp
+        tests/unit/parser/parser_module_test.cpp
         tests/unit/sema/typecheck_test.cpp
         tests/unit/sema/typecheck_reserved_test.cpp
         tests/unit/sema/borrow_test.cpp

@@ -21,14 +21,18 @@ constexpr std::size_t kDiagnosticReserveBytes = 96U;
 }
 
 
+// CEP:ID: DIAG-102
 // CEP:WHAT: Orders diagnostics into a canonical total sequence.
-// CEP:WHY: Identical input must always produce identical diagnostic order regardless of emission interleaving.
+// CEP:WHY: Identical input must always produce identical diagnostic order regardless of emission interleaving; the file field keeps multi-file records attributed and ordered per source.
 // CEP:STATUS: complete
 // CEP:FAILURE: none; pure comparison.
-// CEP:ASSUMES: offsets are the primary key; id, stage, and severity break ties deterministically.
+// CEP:ASSUMES: file identity is the primary key, offsets the secondary; id, stage, and severity break ties deterministically.
 // CEP:COST: O(1) comparisons; no allocation.
 // CEP:EVIDENCE: sema tests assert exact diagnostic sequences after sorting.
 auto diagnostic_order_less(const Diagnostic& left, const Diagnostic& right) noexcept -> bool {
+    if (left.range.begin.file != right.range.begin.file) {
+        return left.range.begin.file < right.range.begin.file;
+    }
     if (left.range.begin.offset != right.range.begin.offset) {
         return left.range.begin.offset < right.range.begin.offset;
     }
@@ -228,12 +232,18 @@ auto diagnostic_message(DiagId id) noexcept -> std::string_view {
     case DiagId::parse_missing_fn_body: return "function declaration is missing a body";
     case DiagId::parse_invalid_literal_suffix: return "literal suffix is not valid for this literal";
     case DiagId::parse_nested_limit: return "nesting exceeds the fixed limit";
+    case DiagId::parse_module_not_first: return "module declaration must appear once, before imports and items";
+    case DiagId::parse_import_not_first: return "import declarations must precede all top-level items";
     case DiagId::name_undefined: return "name is not defined in this scope";
     case DiagId::name_ambiguous: return "name resolves to more than one declaration";
     case DiagId::name_shadowing: return "declaration shadows an existing binding";
     case DiagId::name_visibility: return "declaration is not visible from this scope";
     case DiagId::name_duplicate: return "duplicate declaration of the same name";
     case DiagId::name_cycle: return "declaration cycle detected";
+    case DiagId::name_not_imported: return "cross-file reference requires importing the defining module";
+    case DiagId::module_unknown_import: return "import names no module of this compilation";
+    case DiagId::module_duplicate_path: return "module path is declared by more than one file";
+    case DiagId::module_duplicate_import: return "module is imported more than once in this file";
     case DiagId::type_mismatch: return "value type does not match the expected type";
     case DiagId::type_no_inference: return "type must be declared explicitly; inference is prohibited";
     case DiagId::type_implicit_conversion: return "implicit conversion is prohibited; use an explicit conversion";

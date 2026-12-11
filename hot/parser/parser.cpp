@@ -57,12 +57,25 @@ auto NodeListBuilder::push(tether::core::BumpArena& arena, tether::ast::Node* it
 // CEP:EVIDENCE: every parser test constructs through this path; the interner-id assertions of parser_test depend on the seeding order.
 Parser::Parser(std::string_view source, tether::core::BumpArena& arena,
                tether::core::DiagSink& sink) noexcept
+    : Parser(source, arena, sink, 0U, nullptr) {}
+
+// CEP:WHAT: Multi-file construction: stamps TTH-002 section 3.3 file identity into every token position and optionally shares the program-wide interner.
+// CEP:WHY: Multi-file programs lex each file with its own lexer over one shared identifier space so name ids and module-path ids stay comparable across files (TTH-002 section 2.3).
+// CEP:STATUS: complete
+// CEP:FAILURE: identical to the single-file constructor; an external interner must already be reserved, which the driver guarantees.
+// CEP:ASSUMES: an external interner was reserved exactly once by the first parser of the program; seeding is idempotent because intern returns the existing id for equal text.
+// CEP:COST: one interner reservation for the owning constructor; the fixed seeding scan per parser.
+// CEP:EVIDENCE: tests/unit/sema/multifile_test.cpp shares one interner across two parsers.
+Parser::Parser(std::string_view source, tether::core::BumpArena& arena,
+               tether::core::DiagSink& sink, const std::uint32_t file_id,
+               tether::lexer::Interner* external_interner) noexcept
     : arena_(&arena), sink_(&sink), source_(source), interner_(),
-      lexer_(source, arena, interner_, sink) {
-    if (!interner_.reserve(arena, tether::core::k_max_interner_entries)) {
+      lexer_(source, arena, external_interner != nullptr ? *external_interner : interner_, sink, file_id) {
+    tether::lexer::Interner& active = external_interner != nullptr ? *external_interner : interner_;
+    if (external_interner == nullptr && !active.reserve(arena, tether::core::k_max_interner_entries)) {
         report_capacity();
     }
-    parser_seed_vocabulary(interner_, arena);
+    parser_seed_vocabulary(active, arena);
     current_ = lexer_.next(arena);
 }
 
@@ -79,10 +92,41 @@ auto Parser::parse_unit() noexcept -> tether::ast::Module* {
     if (module == nullptr) {
         return nullptr;
     }
+    // TTH-002 section 13.2: the compilation unit is [module_declaration],
+    // { import_declaration }, { top_level_declaration } in that fixed order.
+    if (current_.kind == TokenKind::keyword_module) {
+        const Token header = current_;
+        advance();
+        module->module_range = header.range;
+        module->module_path_id = parse_path_id();
+        expect(TokenKind::semicolon, DiagId::parse_missing_semicolon);
+    }
+    NodeListBuilder imports;
+    while (current_.kind == TokenKind::keyword_import && !arena_exhausted_) {
+        Node* import = parse_import_decl();
+        if (import != nullptr) {
+            if (!imports.push(*arena_, import)) {
+                report_capacity();
+            }
+        } else if (!at_end()) {
+            emit(DiagId::parse_expected_token, current_);
+            skip_to_recovery_point();
+        }
+    }
     NodeListBuilder items;
     while (!at_end()) {
         if (arena_exhausted_) {
             break;
+        }
+        if (current_.kind == TokenKind::keyword_module) {
+            emit(DiagId::parse_module_not_first, current_);
+            skip_to_recovery_point();
+            continue;
+        }
+        if (current_.kind == TokenKind::keyword_import) {
+            emit(DiagId::parse_import_not_first, current_);
+            skip_to_recovery_point();
+            continue;
         }
         AttributeList attributes = parse_attributes();
         std::uint32_t visibility = k_visibility_private;
@@ -109,8 +153,25 @@ auto Parser::parse_unit() noexcept -> tether::ast::Module* {
         report_capacity();
     }
     module->item_count = items.count();
+    module->imports = imports.finish<UseDecl>(*arena_);
+    if (module->imports == nullptr && imports.count() > 0) {
+        report_capacity();
+    }
+    module->import_count = imports.count();
     module->has_errors = errors_ > 0;
     return module;
+}
+
+// CEP:ID: PARSER-101
+// CEP:WHAT: Parses one import declaration of the compilation-unit header (TTH-002 section 13.2).
+// CEP:WHY: imports share the use-decl grammar (one joined module path, wildcard rejected); routing through parse_use_decl keeps one byte-exact definition of that grammar.
+// CEP:STATUS: complete
+// CEP:FAILURE: a malformed path emits parse_expected_token, a wildcard emits parse_reserved_construct, a missing semicolon emits parse_missing_semicolon.
+// CEP:ASSUMES: current_ is the import keyword; attributes and visibility do not apply to the unit header.
+// CEP:COST: one interner insertion per path join.
+// CEP:EVIDENCE: module and import cases of tests/unit/parser/parser_cases.cpp.
+auto Parser::parse_import_decl() noexcept -> tether::ast::Node* {
+    return parse_use_decl(AttributeList{}, k_visibility_private);
 }
 
 // CEP:ID: PARSER-303

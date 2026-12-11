@@ -30,7 +30,8 @@ enum class TokenKind : std::uint16_t {
     // Keywords (TTH-002 section 4).
     keyword_fn, keyword_let, keyword_const, keyword_static, keyword_type,
     keyword_struct, keyword_enum, keyword_union, keyword_trait, keyword_impl,
-    keyword_mod, keyword_use, keyword_pub, keyword_if, keyword_else,
+    keyword_mod, keyword_use, keyword_module, keyword_import,
+    keyword_pub, keyword_if, keyword_else,
     keyword_match, keyword_while, keyword_loop, keyword_for, keyword_in,
     keyword_break, keyword_continue, keyword_return, keyword_defer,
     keyword_unsafe, keyword_extern, keyword_as, keyword_self, keyword_ref,

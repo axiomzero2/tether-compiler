@@ -90,13 +90,13 @@ auto digit_value(const char c, const std::uint8_t base) noexcept -> int {
 // CEP:COST: O(1) at construction.
 // CEP:EVIDENCE: source bound and range assertions in tests/unit/lexer/lexer_test.cpp.
 Lexer::Lexer(const std::string_view source, tether::core::BumpArena& arena, Interner& interner,
-             tether::core::DiagSink& sink) noexcept
-    : cursor_{source.data(), source.size(), std::size_t{0}, std::uint32_t{1}, std::uint32_t{1}},
+             tether::core::DiagSink& sink, const std::uint32_t file_id) noexcept
+    : cursor_{source.data(), source.size(), std::size_t{0}, std::uint32_t{1}, std::uint32_t{1}, file_id},
       arena_(&arena), sink_(&sink), interner_(&interner) {
     if (source.size() > tether::core::k_max_source_bytes) { emit(tether::core::DiagId::driver_capacity_exceeded, cursor_); }
 }
 
-auto Lexer::position() const noexcept -> tether::core::Position { return tether::core::Position{cursor_.line, cursor_.column, static_cast<std::uint32_t>(cursor_.offset)}; }
+auto Lexer::position() const noexcept -> tether::core::Position { return tether::core::Position{cursor_.line, cursor_.column, static_cast<std::uint32_t>(cursor_.offset), cursor_.file}; }
 auto Lexer::error_count() const noexcept -> std::uint32_t { return errors_; }
 
 // CEP:WHAT: advances the cursor by one source byte, tracking offset, line, and column, with CRLF counted as one line break.
@@ -125,8 +125,8 @@ auto Lexer::peek(const std::size_t ahead) const noexcept -> char { return cursor
 // CEP:EVIDENCE: token-range assertions across tests/unit/lexer/lexer_test.cpp.
 auto Lexer::make_token(const TokenKind kind, const Cursor& start) const noexcept -> Token {
     return Token{kind, LiteralSuffix::none, 0U, 0U, 0.0, 0U, tether::core::SourceRange{
-        tether::core::Position{start.line, start.column, static_cast<std::uint32_t>(start.offset)},
-        tether::core::Position{cursor_.line, cursor_.column, static_cast<std::uint32_t>(cursor_.offset)}}};
+        tether::core::Position{start.line, start.column, static_cast<std::uint32_t>(start.offset), start.file},
+        tether::core::Position{cursor_.line, cursor_.column, static_cast<std::uint32_t>(cursor_.offset), cursor_.file}}};
 }
 
 // CEP:WHAT: reports one diagnostic for the range from the captured cursor to the current cursor and counts errors.
@@ -138,8 +138,8 @@ auto Lexer::make_token(const TokenKind kind, const Cursor& start) const noexcept
 // CEP:EVIDENCE: diagnostic-count assertions across tests/unit/lexer/lexer_test.cpp.
 auto Lexer::emit(const tether::core::DiagId id, const Cursor& at, const tether::core::Severity severity) noexcept -> void {
     const tether::core::Diagnostic diagnostic{id, tether::core::Stage::lex, severity, tether::core::SourceRange{
-        tether::core::Position{at.line, at.column, static_cast<std::uint32_t>(at.offset)},
-        tether::core::Position{cursor_.line, cursor_.column, static_cast<std::uint32_t>(cursor_.offset)}}};
+        tether::core::Position{at.line, at.column, static_cast<std::uint32_t>(at.offset), at.file},
+        tether::core::Position{cursor_.line, cursor_.column, static_cast<std::uint32_t>(cursor_.offset), cursor_.file}}};
     sink_->emit(diagnostic);
     if (severity == tether::core::Severity::error) { errors_ += 1U; }
 }

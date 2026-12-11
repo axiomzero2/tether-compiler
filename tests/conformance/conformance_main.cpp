@@ -444,7 +444,7 @@ auto check_violated_contract_generates_obligation() -> void {
     drop_temp_tree(obligations_dir);
 }
 
-// CEP:ID: TEST-410
+// CEP:ID: TEST-420
 // CEP:WHAT: proves multi-file compilation end to end through the real driver: two input files form one program, the pub-plus-import call resolves, and the merged IR carries both files' symbols.
 // CEP:WHY: multi-file is the 0.1 compilation mode for any program that spans sources (TTH-002 sections 2.3 and 13.2); the driver rows pin the CLI contract the unit tests cannot reach.
 // CEP:STATUS: complete
@@ -454,6 +454,7 @@ auto check_violated_contract_generates_obligation() -> void {
 // CEP:EVIDENCE: define i32 @add and define i32 @run in the emitted IR under a fresh /tmp root.
 auto check_multifile_program_compiles() -> void {
     const std::string root = unique_temp_dir("multifile");
+    std::filesystem::create_directories(root);
     write_text_file(root + "/lib.tth",
                     "module lib;\n"
                     "pub fn add(a: u32, b: u32) -> u32 effects { } { return a + b; }\n");
@@ -473,7 +474,7 @@ auto check_multifile_program_compiles() -> void {
     drop_temp_tree(root);
 }
 
-// CEP:ID: TEST-411
+// CEP:ID: TEST-421
 // CEP:WHAT: proves the cross-file visibility gate through the real driver: a call into an imported module without the import line reports name_not_imported and exits with the diagnostics code.
 // CEP:WHY: imports are the only cross-module visibility channel (TTH-002 section 2.3); the driver must turn the sema gate into the documented exit code.
 // CEP:STATUS: complete
@@ -483,6 +484,7 @@ auto check_multifile_program_compiles() -> void {
 // CEP:EVIDENCE: the name_not_imported record of the sink.
 auto check_multifile_missing_import_rejected() -> void {
     const std::string root = unique_temp_dir("multifile_reject");
+    std::filesystem::create_directories(root);
     write_text_file(root + "/lib.tth",
                     "module lib;\n"
                     "pub fn add(a: u32, b: u32) -> u32 effects { } { return a + b; }\n");
@@ -505,7 +507,7 @@ auto check_multifile_missing_import_rejected() -> void {
     drop_temp_tree(root);
 }
 
-// CEP:ID: TEST-412
+// CEP:ID: TEST-422
 // CEP:WHAT: proves the option grammar accepts every non-option argument as one input file of the program.
 // CEP:WHY: multi-file programs are plain input lists; the parse contract must keep input order and file count (TTH-002 section 2.3).
 // CEP:STATUS: complete

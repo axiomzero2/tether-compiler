@@ -9,6 +9,8 @@ jobs:
   build-test:
     runs-on: ubuntu-24.04
     steps:
+      - name: Configure SHA-256 object format (repository history is sha256; the runner default git init cannot resolve its refs)
+        run: git config --global extensions.objectformat sha256
       - uses: actions/checkout@v4
 
       - name: Install pinned LLVM 23.1
@@ -37,6 +39,8 @@ jobs:
       matrix:
         mode: [asan, ubsan]
     steps:
+      - name: Configure SHA-256 object format (repository history is sha256; the runner default git init cannot resolve its refs)
+        run: git config --global extensions.objectformat sha256
       - uses: actions/checkout@v4
       - name: Install pinned LLVM 23.1
         run: |
@@ -52,6 +56,8 @@ jobs:
   cep-lint:
     runs-on: ubuntu-24.04
     steps:
+      - name: Configure SHA-256 object format (repository history is sha256; the runner default git init cannot resolve its refs)
+        run: git config --global extensions.objectformat sha256
       - uses: actions/checkout@v4
       - name: Build cep_lint
         run: cmake -B build-lint -G Ninja && cmake --build build-lint --target cep_lint

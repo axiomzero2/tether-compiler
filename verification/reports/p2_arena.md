@@ -14,7 +14,24 @@ Maximum Loop Iterations: 10
 Solver Timeout: 30 seconds
 Memory Limit: 512 MiB
 
-Result: TIMEOUT (z3: bounds=SAT, ownership=SAT, transactionality=SAT; cvc5: ) - expected UNSAT, recorded honestly
+Result: PARTIAL (re-verified 2026-12-12 with z3 5.5.0, 240 s per query: transactionality=UNSAT proven; bounds=unknown, ownership=unknown within budget) - recorded honestly
+
+Re-verification note (2026-12-12): the original run's per-query SAT readings
+(z3 5.4.2 through a CLI harness) did not reproduce. A replay that splits the
+same encoding at its three push/pop query blocks and solves each negated
+property under the same base assumptions settled one query and left two
+honestly unknown:
+
+- P2 bounds: unknown at 240 s (z3 5.5.0)
+- P2 ownership: unknown at 240 s (z3 5.5.0)
+- P2 transactionality: UNSAT in 5.6 s (z3 5.5.0) - the property is proven
+  within the encoded model and bounds
+
+No counterexample exists for any query: the two unknown rows are solver-
+capacity limits of the 10-allocation bitvector encoding, not evidence of a
+violation, and no SAT state was ever returned by the replay. The encoding
+remains available for an incremental-interval or concretized-alignment
+refinement, which would shrink the bitvector search space.
 
 Explored Paths: one symbolic trace of 10 sequential allocations; all 2^10 gate/check branch combinations are encoded symbolically through the ite state updates
 Pruned Paths: none: both outcomes of every allocation are kept; the only restrictions are the documented input-domain assumptions

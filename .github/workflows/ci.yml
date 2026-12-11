@@ -9,9 +9,14 @@ jobs:
   build-test:
     runs-on: ubuntu-24.04
     steps:
-      - name: Configure SHA-256 object format (repository history is sha256; the runner default git init cannot resolve its refs)
-        run: git config --global extensions.objectformat sha256
-      - uses: actions/checkout@v4
+      - name: Checkout (SHA-256 object format; actions/checkout cannot resolve this repository's 64-char refs because global extensions.objectformat is ignored at git init)
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/axiomzero2/tether-compiler.git"
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout FETCH_HEAD
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install pinned LLVM 23.1
         run: |
@@ -39,9 +44,14 @@ jobs:
       matrix:
         mode: [asan, ubsan]
     steps:
-      - name: Configure SHA-256 object format (repository history is sha256; the runner default git init cannot resolve its refs)
-        run: git config --global extensions.objectformat sha256
-      - uses: actions/checkout@v4
+      - name: Checkout (SHA-256 object format)
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/axiomzero2/tether-compiler.git"
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout FETCH_HEAD
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Install pinned LLVM 23.1
         run: |
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
@@ -56,9 +66,14 @@ jobs:
   cep-lint:
     runs-on: ubuntu-24.04
     steps:
-      - name: Configure SHA-256 object format (repository history is sha256; the runner default git init cannot resolve its refs)
-        run: git config --global extensions.objectformat sha256
-      - uses: actions/checkout@v4
+      - name: Checkout (SHA-256 object format)
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/axiomzero2/tether-compiler.git"
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout FETCH_HEAD
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build cep_lint
         run: cmake -B build-lint -G Ninja && cmake --build build-lint --target cep_lint
       - name: Self-test gate (50.6 item 3)
